@@ -218,10 +218,14 @@ root.innerHTML = `
 
     <section id="viewer-pane" class="viewer-pane hidden">
       <div id="viewer-content" class="viewer-content"></div>
-      <div id="zoom-hint" class="zoom-hint" style="display:none">⌘/Ctrl + 滚轮缩放 · 双击放大 · 拖拽平移</div>
       <div id="zoom-toast" class="zoom-toast">100%</div>
     </section>
   </div>
+
+  <footer id="status-bar" class="status-bar" style="display:none">
+    <span id="zoom-hint" class="status-bar-text">⌘/Ctrl + 滚轮缩放 · 触控板捏合 · 双击放大 · 拖拽平移</span>
+    <button id="btn-hide-hint" class="status-bar-close" title="隐藏操作提示">✕</button>
+  </footer>
 
   <div id="drag-overlay" class="drag-overlay">
     <div class="drag-overlay-card">释放鼠标立即预览 PDF / Word 文档</div>
@@ -268,7 +272,10 @@ const dirListEl = document.getElementById('dir-list') as HTMLDivElement;
 const viewerPane = document.getElementById('viewer-pane') as HTMLElement;
 const viewerContent = document.getElementById('viewer-content') as HTMLDivElement;
 const zoomToast = document.getElementById('zoom-toast') as HTMLDivElement;
-const zoomHint = document.getElementById('zoom-hint') as HTMLDivElement;
+const statusBar = document.getElementById('status-bar') as HTMLElement;
+const zoomHint = document.getElementById('zoom-hint') as HTMLSpanElement;
+const btnHideHint = document.getElementById('btn-hide-hint') as HTMLButtonElement;
+let hintDismissed = false;
 const dragOverlay = document.getElementById('drag-overlay') as HTMLDivElement;
 
 function getPathBasename(p: string): string {
@@ -351,7 +358,7 @@ function updateLayout() {
     controlsBar.style.display = 'none';
     pdfControls.style.display = 'none';
     zoomControls.style.display = 'none';
-    zoomHint.style.display = 'none';
+    statusBar.style.display = 'none';
     btnRevealLoc.style.display = 'none';
     openExtWrap.style.display = 'none';
     closeOpenExtMenu();
@@ -362,7 +369,7 @@ function updateLayout() {
   }
 
   viewerPane.classList.remove('hidden');
-  zoomHint.style.display = 'block';
+  statusBar.style.display = hintDismissed ? 'none' : 'flex';
   if (browserOpen) {
     browserPane.classList.remove('hidden');
     browserPane.classList.add('sidebar-mode');
@@ -1126,6 +1133,11 @@ btnFit.onclick = () => {
 btnWheelZoom.onclick = () => {
   wheelZoomMode = !wheelZoomMode;
   updateZoomControls();
+};
+
+btnHideHint.onclick = () => {
+  hintDismissed = true;
+  statusBar.style.display = 'none';
 };
 
 btnPickFile.onclick = () => fileInput.click();
