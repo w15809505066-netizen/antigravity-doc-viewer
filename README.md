@@ -34,13 +34,13 @@ This repository ships pre-built standalone bundles (`ui/dist/index.html`, `serve
 ### Option 1: Direct `git clone` (Recommended / 推荐)
 
 ```bash
-git clone https://github.com/moneesy/antigravity-doc-viewer.git ~/.gemini/config/plugins/doc-viewer
+git clone https://github.com/w15809505066-netizen/antigravity-doc-viewer.git ~/.gemini/config/plugins/doc-viewer
 ```
 
 ### Option 2: Clone anywhere and run `install.sh`
 
 ```bash
-git clone https://github.com/moneesy/antigravity-doc-viewer.git
+git clone https://github.com/w15809505066-netizen/antigravity-doc-viewer.git
 cd antigravity-doc-viewer
 bash install.sh
 ```
