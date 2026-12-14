@@ -8,9 +8,10 @@ A lightweight, offline-first **Google Antigravity 2.0** plugin (MCP App + Sideca
 
 ## Features / 核心特性
 
-- **Offline PDF & Word Rendering / 全离线高清渲染**
+- **Offline PDF & Word Rendering / 全离线高清渲染与自动分页**
   - Built-in **PDF.js** (in-thread worker, zero external network requests, CJK system font support, HiDPI rendering, lazy page loading).
-  - Built-in **docx-preview** (preserves tables, embedded images, headings, margins, and styles).
+  - Built-in **docx-preview** with **automatic A4 pagination** (respects Word's `<w:lastRenderedPageBreak/>`, automatically paginates script/AI-generated `.docx` files and splits tall tables across pages while preserving `<thead>`, plus page navigation `1 / N`).
+  - Zero floating overlays on the document canvas (clean non-overlapping bottom status bar + page numbers placed cleanly below each page).
 - **Smooth Mouse Zoom & Pan / 丝滑鼠标缩放与拖拽平移**
   - `⌘ / Ctrl + Mouse Wheel` and macOS trackpad pinch-to-zoom (cursor-anchored, 60fps CSS preview + crisp HiDPI re-render).
   - One-click **🖱️ 滚轮缩放** toggle for one-handed mouse-wheel zooming.

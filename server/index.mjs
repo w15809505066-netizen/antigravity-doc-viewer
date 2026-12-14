@@ -28874,6 +28874,10 @@ async function getQuickDirs() {
     { label: "\u684C\u9762", path: path.join(home, "Desktop") },
     { label: "\u6587\u7A3F", path: path.join(home, "Documents") },
     { label: "\u4E0B\u8F7D", path: path.join(home, "Downloads") },
+    ...process.platform === "win32" ? [
+      { label: "\u684C\u9762 (OneDrive)", path: path.join(home, "OneDrive", "Desktop") },
+      { label: "\u6587\u7A3F (OneDrive)", path: path.join(home, "OneDrive", "Documents") }
+    ] : [],
     { label: "\u4E3B\u76EE\u5F55", path: home }
   ];
   const out = [];
@@ -28896,7 +28900,7 @@ async function listDirectory(dirPath) {
   const folders = [];
   const files = [];
   for (const d2 of dirents) {
-    if (d2.name.startsWith(".")) continue;
+    if (d2.name.startsWith(".") || d2.name.startsWith("~$")) continue;
     const full = path.join(resolved, d2.name);
     if (d2.isDirectory()) {
       folders.push({ name: d2.name, path: full, isDir: true });
@@ -29066,6 +29070,14 @@ async function listOpenWithApps(rawPath) {
         paths: [
           path.join(pf86, "Foxit Software", "Foxit PDF Reader", "FoxitPDFReader.exe"),
           path.join(pf, "Foxit Software", "Foxit PDF Reader", "FoxitPDFReader.exe")
+        ]
+      },
+      {
+        label: "Firefox",
+        icon: "\u{1F98A}",
+        paths: [
+          path.join(pf, "Mozilla Firefox", "firefox.exe"),
+          path.join(pf86, "Mozilla Firefox", "firefox.exe")
         ]
       },
       {

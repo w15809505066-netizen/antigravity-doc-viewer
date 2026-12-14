@@ -87,6 +87,10 @@ async function getQuickDirs() {
     { label: "\u684C\u9762", path: path.join(home, "Desktop") },
     { label: "\u6587\u7A3F", path: path.join(home, "Documents") },
     { label: "\u4E0B\u8F7D", path: path.join(home, "Downloads") },
+    ...process.platform === "win32" ? [
+      { label: "\u684C\u9762 (OneDrive)", path: path.join(home, "OneDrive", "Desktop") },
+      { label: "\u6587\u7A3F (OneDrive)", path: path.join(home, "OneDrive", "Documents") }
+    ] : [],
     { label: "\u4E3B\u76EE\u5F55", path: home }
   ];
   const out = [];
@@ -109,7 +113,7 @@ async function listDirectory(dirPath) {
   const folders = [];
   const files = [];
   for (const d of dirents) {
-    if (d.name.startsWith(".")) continue;
+    if (d.name.startsWith(".") || d.name.startsWith("~$")) continue;
     const full = path.join(resolved, d.name);
     if (d.isDirectory()) {
       folders.push({ name: d.name, path: full, isDir: true });
@@ -282,6 +286,14 @@ async function listOpenWithApps(rawPath) {
         ]
       },
       {
+        label: "Firefox",
+        icon: "\u{1F98A}",
+        paths: [
+          path.join(pf, "Mozilla Firefox", "firefox.exe"),
+          path.join(pf86, "Mozilla Firefox", "firefox.exe")
+        ]
+      },
+      {
         label: "SumatraPDF",
         icon: "\u{1F4D6}",
         paths: [
@@ -451,7 +463,7 @@ async function scanDirForDocs(dir, source, out, depth = 0) {
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     for (const d of entries) {
-      if (d.name === ".system_generated" || d.name === "node_modules") continue;
+      if (d.name === ".system_generated" || d.name === "node_modules" || d.name.startsWith("~$")) continue;
       const full = path.join(dir, d.name);
       if (d.isDirectory()) {
         await scanDirForDocs(full, source, out, depth + 1);

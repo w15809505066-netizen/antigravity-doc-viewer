@@ -187,7 +187,7 @@ root.innerHTML = `
   <div class="main">
     <aside id="browser-pane" class="browser-pane">
       <form id="path-form" class="path-bar">
-        <input id="path-input" class="path-input" type="text" placeholder="输入文件或文件夹路径 (如 ~/Desktop/report.pdf)..." />
+        <input id="path-input" class="path-input" type="text" placeholder="输入文件或文件夹路径 (如 ~/Desktop/report.pdf 或 C:\Users\...\doc.docx)..." />
         <button type="submit" class="btn">打开</button>
       </form>
       <div id="quick-dirs" class="quick-dirs"></div>
@@ -375,7 +375,7 @@ function updateLayout() {
   docBadge.className = `badge ${currentDoc.ext === 'pdf' ? 'badge-pdf' : 'badge-docx'}`;
 
   controlsBar.style.display = 'flex';
-  pdfControls.style.display = currentDoc.ext === 'pdf' ? 'flex' : 'none';
+  pdfControls.style.display = pdfPageCount > 0 ? 'flex' : 'none';
   zoomControls.style.display = 'flex';
   btnRevealLoc.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
   openExtWrap.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
@@ -940,7 +940,7 @@ async function layoutPdfPages() {
 }
 
 function scrollToPdfPage(pageNum: number) {
-  if (!pdfDoc) return;
+  if (pdfPageCount <= 0) return;
   const clamped = Math.max(1, Math.min(pdfPageCount, pageNum));
   pdfCurrentPage = clamped;
   pageInput.value = String(clamped);
@@ -948,6 +948,189 @@ function scrollToPdfPage(pageNum: number) {
   if (el) {
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+}
+
+function cloneDocxSectionShell(origSection: HTMLElement, origArticle: HTMLElement | null): {
+  section: HTMLElement;
+  container: HTMLElement;
+} {
+  const section = origSection.cloneNode(false) as HTMLElement;
+  const header = origSection.querySelector(':scope > header');
+  const footer = origSection.querySelector(':scope > footer');
+  if (header) section.appendChild(header.cloneNode(true));
+
+  let container: HTMLElement = section;
+  if (origArticle) {
+    const article = origArticle.cloneNode(false) as HTMLElement;
+    section.appendChild(article);
+    container = article;
+  }
+
+  if (footer) section.appendChild(footer.cloneNode(true));
+  return { section, container };
+}
+
+function splitLargeTableIntoPages(
+  table: HTMLTableElement,
+  origSection: HTMLElement,
+  origArticle: HTMLElement | null,
+  currentPage: { section: HTMLElement; container: HTMLElement },
+  pages: Array<{ section: HTMLElement; container: HTMLElement }>,
+  pageHeight: number,
+  wrapper: HTMLElement,
+): { section: HTMLElement; container: HTMLElement } {
+  const thead = table.querySelector(':scope > thead');
+  const tbody = table.querySelector(':scope > tbody') || table;
+  const rows = Array.from(tbody.querySelectorAll(':scope > tr'));
+  if (rows.length <= 1) {
+    currentPage.container.appendChild(table);
+    return currentPage;
+  }
+
+  const colgroup = table.querySelector(':scope > colgroup');
+  const makeTableShell = () => {
+    const t = table.cloneNode(false) as HTMLTableElement;
+    if (colgroup) t.appendChild(colgroup.cloneNode(true));
+    if (thead) t.appendChild(thead.cloneNode(true));
+    const tb = document.createElement('tbody');
+    t.appendChild(tb);
+    return { t, tb };
+  };
+
+  let { t: curTable, tb: curTbody } = makeTableShell();
+  currentPage.container.appendChild(curTable);
+
+  for (const row of rows) {
+    curTbody.appendChild(row);
+    if (currentPage.section.scrollHeight > pageHeight + 10 && curTbody.children.length > 1) {
+      curTbody.removeChild(row);
+      const next = cloneDocxSectionShell(origSection, origArticle);
+      pages.push(next);
+      wrapper.appendChild(next.section);
+      currentPage = next;
+      const shell = makeTableShell();
+      curTable = shell.t;
+      curTbody = shell.tb;
+      currentPage.container.appendChild(curTable);
+      curTbody.appendChild(row);
+    }
+  }
+  return currentPage;
+}
+
+function paginateDocxWrapper(docHost: HTMLElement): number {
+  const wrapper = docHost.querySelector('.docx-wrapper') as HTMLElement | null;
+  if (!wrapper) return 0;
+
+  const originalSections = Array.from(wrapper.querySelectorAll(':scope > section.docx')) as HTMLElement[];
+  if (!originalSections.length) return 0;
+
+  const finalSections: HTMLElement[] = [];
+
+  for (const origSection of originalSections) {
+    const cs = getComputedStyle(origSection);
+    const parsedMinH = parseFloat(cs.minHeight);
+    const pageHeight = !Number.isNaN(parsedMinH) && parsedMinH > 300 ? parsedMinH : 1122.5;
+
+    // If section already fits comfortably on one page, keep it intact
+    if (origSection.scrollHeight <= pageHeight + 24) {
+      finalSections.push(origSection);
+      continue;
+    }
+
+    const origArticle = origSection.querySelector(':scope > article') as HTMLElement | null;
+    const sourceContainer = origArticle || origSection;
+    const children = Array.from(sourceContainer.children) as HTMLElement[];
+    if (children.length <= 1) {
+      finalSections.push(origSection);
+      continue;
+    }
+
+    const tempHolder = document.createElement('div');
+    tempHolder.style.width = origSection.style.width || cs.width || '794px';
+    wrapper.insertBefore(tempHolder, origSection);
+
+    const pages: Array<{ section: HTMLElement; container: HTMLElement }> = [];
+    let current = cloneDocxSectionShell(origSection, origArticle);
+    pages.push(current);
+    tempHolder.appendChild(current.section);
+
+    for (const child of children) {
+      if (child.tagName === 'HEADER' || child.tagName === 'FOOTER') continue;
+
+      if (child.tagName === 'TABLE' && child.offsetHeight > pageHeight * 0.75) {
+        current = splitLargeTableIntoPages(
+          child as HTMLTableElement,
+          origSection,
+          origArticle,
+          current,
+          pages,
+          pageHeight,
+          tempHolder,
+        );
+        continue;
+      }
+
+      current.container.appendChild(child);
+      if (current.section.scrollHeight > pageHeight + 10 && current.container.children.length > 1) {
+        current.container.removeChild(child);
+        const next = cloneDocxSectionShell(origSection, origArticle);
+        pages.push(next);
+        tempHolder.appendChild(next.section);
+        current = next;
+        current.container.appendChild(child);
+      }
+    }
+
+    for (const p of pages) {
+      finalSections.push(p.section);
+    }
+    tempHolder.remove();
+    origSection.remove();
+  }
+
+  // Re-mount all paginated sections inside clean page blocks with non-overlapping page labels
+  wrapper.innerHTML = '';
+  const total = finalSections.length;
+  finalSections.forEach((sec, idx) => {
+    const pageNum = idx + 1;
+    const block = document.createElement('div');
+    block.className = 'docx-page-block';
+    sec.dataset.page = String(pageNum);
+
+    const num = document.createElement('div');
+    num.className = 'pdf-page-num';
+    num.textContent = `${pageNum} / ${total}`;
+
+    block.appendChild(sec);
+    block.appendChild(num);
+    wrapper.appendChild(block);
+  });
+
+  // Track visible page while scrolling
+  if (activeObserver) {
+    activeObserver.disconnect();
+    activeObserver = null;
+  }
+  activeObserver = new IntersectionObserver(
+    (entries) => {
+      let topVisible: number | null = null;
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          const p = Number((entry.target as HTMLElement).dataset.page);
+          if (topVisible === null || p < topVisible) topVisible = p;
+        }
+      }
+      if (topVisible !== null) {
+        pdfCurrentPage = topVisible;
+        pageInput.value = String(topVisible);
+      }
+    },
+    { root: viewerPane, threshold: 0.15 },
+  );
+  finalSections.forEach((sec) => activeObserver?.observe(sec));
+
+  return total;
 }
 
 // --- Word (DOCX) Renderer ---
@@ -972,8 +1155,17 @@ async function renderDocx(bytes: Uint8Array) {
       ignoreHeight: false,
       ignoreFonts: false,
       breakPages: true,
+      ignoreLastRenderedPageBreak: false,
       useBase64URL: true,
     });
+
+    const totalPages = paginateDocxWrapper(docHost);
+    pdfPageCount = totalPages;
+    pdfCurrentPage = 1;
+    pageTotal.textContent = `/ ${totalPages}`;
+    pageInput.max = String(Math.max(1, totalPages));
+    pageInput.value = '1';
+    pdfControls.style.display = totalPages > 0 ? 'flex' : 'none';
 
     const firstSection = docHost.querySelector('section.docx') as HTMLElement | null;
     docxBaseWidth =
@@ -1282,7 +1474,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (document.activeElement === pathInput || document.activeElement === pageInput) return;
-  if (currentDoc?.ext === 'pdf') {
+  if (pdfPageCount > 0) {
     if (e.key === 'ArrowLeft' || e.key === 'PageUp') scrollToPdfPage(pdfCurrentPage - 1);
     else if (e.key === 'ArrowRight' || e.key === 'PageDown') scrollToPdfPage(pdfCurrentPage + 1);
   }

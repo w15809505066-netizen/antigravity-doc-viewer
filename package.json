@@ -1,6 +1,6 @@
 {
   "name": "antigravity-doc-viewer",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "description": "Antigravity 2.0 plugin (MCP App + Sidecar) to preview local PDF (.pdf) and Word (.docx) documents directly in the side pane or conversation with smooth mouse zoom and drag-to-pan.",
   "type": "module",
   "license": "MIT",

@@ -114,6 +114,12 @@ export async function getQuickDirs(): Promise<Array<{ label: string; path: strin
     { label: '桌面', path: path.join(home, 'Desktop') },
     { label: '文稿', path: path.join(home, 'Documents') },
     { label: '下载', path: path.join(home, 'Downloads') },
+    ...(process.platform === 'win32'
+      ? [
+          { label: '桌面 (OneDrive)', path: path.join(home, 'OneDrive', 'Desktop') },
+          { label: '文稿 (OneDrive)', path: path.join(home, 'OneDrive', 'Documents') },
+        ]
+      : []),
     { label: '主目录', path: home },
   ];
   const out: Array<{ label: string; path: string }> = [];
@@ -146,7 +152,7 @@ export async function listDirectory(dirPath: string) {
   }> = [];
 
   for (const d of dirents) {
-    if (d.name.startsWith('.')) continue;
+    if (d.name.startsWith('.') || d.name.startsWith('~$')) continue;
     const full = path.join(resolved, d.name);
     if (d.isDirectory()) {
       folders.push({ name: d.name, path: full, isDir: true });
@@ -340,6 +346,14 @@ export async function listOpenWithApps(rawPath: string): Promise<OpenWithApp[]> 
             paths: [
               path.join(pf86, 'Foxit Software', 'Foxit PDF Reader', 'FoxitPDFReader.exe'),
               path.join(pf, 'Foxit Software', 'Foxit PDF Reader', 'FoxitPDFReader.exe'),
+            ],
+          },
+          {
+            label: 'Firefox',
+            icon: '🦊',
+            paths: [
+              path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
+              path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
             ],
           },
           {
@@ -540,7 +554,7 @@ async function scanDirForDocs(
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     for (const d of entries) {
-      if (d.name === '.system_generated' || d.name === 'node_modules') continue;
+      if (d.name === '.system_generated' || d.name === 'node_modules' || d.name.startsWith('~$')) continue;
       const full = path.join(dir, d.name);
       if (d.isDirectory()) {
         await scanDirForDocs(full, source, out, depth + 1);
