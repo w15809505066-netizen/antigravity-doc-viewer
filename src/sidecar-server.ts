@@ -7,6 +7,7 @@ import {
   findConversationDocs,
   getQuickDirs,
   listDirectory,
+  listOpenWithApps,
   openExternalFile,
   readFileChunk,
   readRecentFiles,
@@ -78,9 +79,14 @@ async function main() {
     return { recentFiles, quickDirs };
   });
 
-  app.api('/api/app_open_external', async (data: { path: string }) => {
-    await openExternalFile(data.path);
+  app.api('/api/app_open_external', async (data: { path: string; appId?: string }) => {
+    await openExternalFile(data.path, data.appId);
     return { ok: true };
+  });
+
+  app.api('/api/app_list_open_apps', async (data: { path: string }) => {
+    const apps = await listOpenWithApps(data.path);
+    return { apps };
   });
 
   app.api('/api/app_reveal_in_finder', async (data: { path: string }) => {

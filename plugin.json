@@ -2,7 +2,7 @@
   "name": "doc-viewer",
   "displayName": "文档预览 (PDF / Word)",
   "description": "在 Antigravity 对话区与侧边栏直接预览本地 PDF (.pdf) 与 Word (.docx) 文档，支持鼠标滚轮/触控板捏合缩放、拖拽平移、当前对话文档自动发现、目录浏览与一键发送给 AI 分析。",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/w15809505066-netizen/antigravity-doc-viewer",
   "suggestedPrompts": [

@@ -23,7 +23,9 @@ A lightweight, offline-first **Google Antigravity 2.0** plugin (MCP App + Sideca
 - **Drag-and-Drop, File Browser & Theme Sync / 拖拽打开、目录浏览与自动深浅色适配**
   - Drag and drop local `.pdf` / `.docx` files straight into the viewer.
   - Automatic light/dark theme luminance detection for crisp readability across all Antigravity themes.
-  - Chunked file streaming for large PDFs, recent files history, one-click **Reveal in Finder / Explorer (📍 所在位置)**, one-click open in OS default app, and one-click "发给 AI" (Send to AI).
+  - Chunked file streaming for large PDFs, recent files history, one-click **Reveal in Finder / Explorer (📍 所在位置)**, **Open With App Picker (在其他应用中打开 ▾)** supporting installed apps + OS picker dialogs, and one-click "发给 AI" (Send to AI).
+- **Cross-Platform / 跨平台支持**
+  - Fully adapted for **macOS**, **Windows**, and **Linux** (handles POSIX & Windows drive paths `C:\...` / `file:///C:/...`, Finder & Explorer reveal, macOS App Picker & Windows native "Open With" dialog).
 
 ---
 
@@ -31,18 +33,28 @@ A lightweight, offline-first **Google Antigravity 2.0** plugin (MCP App + Sideca
 
 This repository ships pre-built standalone bundles (`ui/dist/index.html`, `server/index.mjs`, `sidecars/viewer/dist/server.mjs`), so you do **not** need `npm install` to use it!
 
-### Option 1: Direct `git clone` (Recommended / 推荐)
+### macOS / Linux
 
 ```bash
+# Option 1: Direct git clone (Recommended)
 git clone https://github.com/w15809505066-netizen/antigravity-doc-viewer.git ~/.gemini/config/plugins/doc-viewer
-```
 
-### Option 2: Clone anywhere and run `install.sh`
-
-```bash
+# Option 2: Clone anywhere and run install.sh
 git clone https://github.com/w15809505066-netizen/antigravity-doc-viewer.git
 cd antigravity-doc-viewer
 bash install.sh
+```
+
+### Windows (PowerShell)
+
+```powershell
+# Option 1: Direct git clone (Recommended)
+git clone https://github.com/w15809505066-netizen/antigravity-doc-viewer.git "$env:USERPROFILE\.gemini\config\plugins\doc-viewer"
+
+# Option 2: Clone anywhere and run install.ps1
+git clone https://github.com/w15809505066-netizen/antigravity-doc-viewer.git
+cd antigravity-doc-viewer
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Antigravity automatically discovers plugins in `~/.gemini/config/plugins/doc-viewer`. If Antigravity is already running, toggle the plugin once in **Customizations** or restart Antigravity to load the MCP server and Sidecar.

@@ -67,6 +67,13 @@ interface ConversationDoc {
   source: 'uploaded' | 'artifact' | 'mentioned';
 }
 
+interface OpenWithApp {
+  id: string;
+  name: string;
+  icon: string;
+  path?: string;
+}
+
 const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 3.5;
 
@@ -149,8 +156,11 @@ root.innerHTML = `
       </div>
       <div class="toolbar-group">
         <button id="btn-pick-file" class="btn" title="从本地选择 PDF 或 Word 文件">打开文件</button>
-        <button id="btn-reveal-loc" class="btn" style="display:none" title="在访达 / 文件管理器中查看文件所在位置">📍 所在位置</button>
-        <button id="btn-open-ext" class="btn" style="display:none" title="使用系统默认应用打开">系统打开</button>
+        <button id="btn-reveal-loc" class="btn" style="display:none" title="在访达 / 文件资源管理器中查看文件所在位置">📍 所在位置</button>
+        <div id="open-ext-wrap" class="dropdown-wrap" style="display:none">
+          <button id="btn-open-ext" class="btn" title="选择本机软件打开此文档">在其他应用中打开 ▾</button>
+          <div id="open-ext-menu" class="dropdown-menu"></div>
+        </div>
         <button id="btn-ask-ai" class="btn btn-primary" style="display:none" title="发送此文档给 AI 总结或分析">发给 AI</button>
       </div>
       <input id="file-input" type="file" accept=".pdf,.docx" style="display:none" />
@@ -237,7 +247,9 @@ const btnWheelZoom = document.getElementById('btn-wheel-zoom') as HTMLButtonElem
 const zoomLabel = document.getElementById('zoom-label') as HTMLSpanElement;
 const btnPickFile = document.getElementById('btn-pick-file') as HTMLButtonElement;
 const btnRevealLoc = document.getElementById('btn-reveal-loc') as HTMLButtonElement;
+const openExtWrap = document.getElementById('open-ext-wrap') as HTMLDivElement;
 const btnOpenExt = document.getElementById('btn-open-ext') as HTMLButtonElement;
+const openExtMenu = document.getElementById('open-ext-menu') as HTMLDivElement;
 const btnAskAi = document.getElementById('btn-ask-ai') as HTMLButtonElement;
 const fileInput = document.getElementById('file-input') as HTMLInputElement;
 const browserPane = document.getElementById('browser-pane') as HTMLElement;
@@ -258,6 +270,28 @@ const viewerContent = document.getElementById('viewer-content') as HTMLDivElemen
 const zoomToast = document.getElementById('zoom-toast') as HTMLDivElement;
 const zoomHint = document.getElementById('zoom-hint') as HTMLDivElement;
 const dragOverlay = document.getElementById('drag-overlay') as HTMLDivElement;
+
+function getPathBasename(p: string): string {
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.pop() || p || 'document';
+}
+
+function getPathParent(p: string): string | undefined {
+  const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (idx < 0) return undefined;
+  if (idx === 0) return '/';
+  const parent = p.slice(0, idx);
+  // Keep trailing slash for Windows drive root like C:
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+}
+
+function fileUriToLocalPath(uri: string): string {
+  let p = decodeURIComponent(uri.replace(/^file:\/\//i, ''));
+  if (/^\/[A-Za-z]:[\\/]/.test(p)) {
+    p = p.slice(1);
+  }
+  return p;
+}
 
 function formatSize(bytes?: number): string {
   if (!bytes || bytes < 0) return '';
@@ -319,7 +353,8 @@ function updateLayout() {
     zoomControls.style.display = 'none';
     zoomHint.style.display = 'none';
     btnRevealLoc.style.display = 'none';
-    btnOpenExt.style.display = 'none';
+    openExtWrap.style.display = 'none';
+    closeOpenExtMenu();
     btnAskAi.style.display = 'none';
     docBadge.style.display = 'none';
     docTitle.textContent = '文档预览 (PDF / Word)';
@@ -348,7 +383,7 @@ function updateLayout() {
   pdfControls.style.display = currentDoc.ext === 'pdf' ? 'flex' : 'none';
   zoomControls.style.display = 'flex';
   btnRevealLoc.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
-  btnOpenExt.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
+  openExtWrap.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
   btnAskAi.style.display = currentDoc.path && canSendMessage ? 'inline-flex' : 'none';
   updateZoomControls();
 }
@@ -614,7 +649,7 @@ async function loadFileFromServer(filePath: string) {
     const chunks: Uint8Array[] = [];
     let offset = 0;
     let totalSize = 0;
-    let fileName = filePath.split('/').pop() || 'document';
+    let fileName = getPathBasename(filePath);
     let ext: 'pdf' | 'docx' = lower.endsWith('.docx') ? 'docx' : 'pdf';
     let resolvedPath = filePath;
 
@@ -1125,14 +1160,69 @@ btnRevealLoc.onclick = () => {
   if (currentDoc?.path) void revealFileLocation(currentDoc.path);
 };
 
-btnOpenExt.onclick = async () => {
+function closeOpenExtMenu() {
+  openExtMenu.classList.remove('open');
+}
+
+btnOpenExt.onclick = async (e) => {
+  e.stopPropagation();
   if (!currentDoc?.path || !backendReady) return;
+  if (openExtMenu.classList.contains('open')) {
+    closeOpenExtMenu();
+    return;
+  }
+
+  openExtMenu.innerHTML = '<div class="dropdown-loading">正在查找已安装软件...</div>';
+  openExtMenu.classList.add('open');
+
   try {
-    await callBackend('app_open_external', { path: currentDoc.path });
+    const targetPath = currentDoc.path;
+    const data = await callBackend<{ apps: OpenWithApp[] }>('app_list_open_apps', {
+      path: targetPath,
+    });
+    const apps = data.apps || [{ id: '__default__', name: '系统默认应用', icon: '⚡' }];
+    openExtMenu.innerHTML = '';
+
+    apps.forEach((item, idx) => {
+      const isPicker = item.id === '__browse_app__' || item.id === '__win_openwith__';
+      if (isPicker && idx > 0) {
+        const sep = document.createElement('div');
+        sep.className = 'dropdown-sep';
+        openExtMenu.appendChild(sep);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dropdown-item';
+      btn.innerHTML = `<span>${item.icon || '📄'}</span><span></span>`;
+      (btn.querySelector('span:last-child') as HTMLElement).textContent = item.name;
+      btn.title = item.path || item.name;
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        closeOpenExtMenu();
+        try {
+          await callBackend('app_open_external', { path: targetPath, appId: item.id });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // Ignore user cancelling macOS AppleScript picker (-128)
+          if (!msg.includes('-128') && !msg.includes('User canceled')) {
+            alert(`无法使用所选软件打开：${msg}`);
+          }
+        }
+      };
+      openExtMenu.appendChild(btn);
+    });
   } catch (err) {
-    alert(`无法打开外部应用：${err instanceof Error ? err.message : String(err)}`);
+    openExtMenu.innerHTML = `<div class="dropdown-loading" style="color:var(--danger)">${
+      err instanceof Error ? err.message : String(err)
+    }</div>`;
   }
 };
+
+document.addEventListener('click', (e) => {
+  if (!openExtWrap.contains(e.target as Node)) {
+    closeOpenExtMenu();
+  }
+});
 
 btnAskAi.onclick = async () => {
   if (!currentDoc?.path || !canSendMessage) return;
@@ -1187,6 +1277,10 @@ window.addEventListener('resize', () => {
 
 // Keyboard shortcuts
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeOpenExtMenu();
+    return;
+  }
   if (document.activeElement === pathInput || document.activeElement === pageInput) return;
   if (currentDoc?.ext === 'pdf') {
     if (e.key === 'ArrowLeft' || e.key === 'PageUp') scrollToPdfPage(pdfCurrentPage - 1);
@@ -1245,10 +1339,10 @@ if (isSidecarMode && window.sidecar) {
 
   const applyWorkspaceUris = (uris: string[]) => {
     workspaceDirs = uris
-      .filter((u) => typeof u === 'string' && u.startsWith('file://'))
+      .filter((u) => typeof u === 'string' && /^file:\/\//i.test(u))
       .map((u) => {
-        const p = decodeURIComponent(u.replace(/^file:\/\//, ''));
-        const name = p.split('/').filter(Boolean).pop() || '当前项目';
+        const p = fileUriToLocalPath(u);
+        const name = getPathBasename(p) || '当前项目';
         return { label: `📂 ${name}`, path: p };
       });
     renderQuickDirs();
@@ -1273,9 +1367,7 @@ if (isSidecarMode && window.sidecar) {
       await Promise.all([refreshConvFiles(), refreshRecent()]);
 
       if (requestedFile) {
-        const parentFolder = requestedFile.includes('/')
-          ? requestedFile.slice(0, requestedFile.lastIndexOf('/')) || '/'
-          : undefined;
+        const parentFolder = getPathParent(requestedFile);
         if (parentFolder) void loadDirectory(parentFolder);
         await loadFileFromServer(requestedFile);
       } else {
@@ -1291,7 +1383,7 @@ if (isSidecarMode && window.sidecar) {
   app.ontoolinput = ({ arguments: args }) => {
     const target = typeof args?.path === 'string' ? args.path.trim() : '';
     if (target) {
-      showStatus(`正在准备预览 ${target.split('/').pop()}...`, false, 10);
+      showStatus(`正在准备预览 ${getPathBasename(target)}...`, false, 10);
     }
   };
 

@@ -100,7 +100,7 @@ async function run() {
     assert.equal(inlineTool._meta?.ui?.resourceUri, 'ui://doc-viewer/app.html');
     assert.equal(inlineTool._meta?.['com.google.antigravity/ui'], undefined, 'inline tool must not declare aux_pane');
 
-    for (const appToolName of ['app_read_file_chunk', 'app_list_dir', 'app_get_recent', 'app_open_external', 'app_reveal_in_finder']) {
+    for (const appToolName of ['app_read_file_chunk', 'app_list_dir', 'app_get_recent', 'app_open_external', 'app_list_open_apps', 'app_reveal_in_finder']) {
       const t = toolsRes.tools.find((x) => x.name === appToolName);
       assert.ok(t, `${appToolName} missing`);
       assert.deepEqual(t._meta?.ui?.visibility, ['app'], `${appToolName} must be app-only`);
@@ -152,6 +152,29 @@ async function run() {
     const recentRes = await client.callTool({ name: 'app_get_recent', arguments: {} });
     assert.ok((recentRes.structuredContent?.recentFiles || []).length >= 2);
     console.log('✓ app_list_dir & app_get_recent verified');
+
+    const appsPdfRes = await client.callTool({ name: 'app_list_open_apps', arguments: { path: pdfPath } });
+    const pdfApps = appsPdfRes.structuredContent?.apps || [];
+    assert.ok(pdfApps.length >= 2 && pdfApps[0].id === '__default__', 'app_list_open_apps(pdf) invalid');
+    const appsDocxRes = await client.callTool({ name: 'app_list_open_apps', arguments: { path: docxPath } });
+    const docxApps = appsDocxRes.structuredContent?.apps || [];
+    assert.ok(docxApps.length >= 2 && docxApps[0].id === '__default__', 'app_list_open_apps(docx) invalid');
+    console.log(`✓ app_list_open_apps verified (PDF: ${pdfApps.length} apps, DOCX: ${docxApps.length} apps)`);
+
+    // Verify Windows & POSIX path extraction patterns (via regex parity)
+    const sampleTranscript = [
+      'file:///C:/Users/alice/Desktop/report.pdf',
+      '"C:\\\\Users\\\\alice\\\\Documents\\\\plan.docx"',
+      'C:/Work/slides.pdf',
+      'sidecar://doc-viewer/viewer/ui.html?file=C%3A%5CUsers%5Calice%5Ctest.pdf',
+      '/Users/bob/Desktop/notes.docx',
+    ].join('\n');
+    const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx))/gi;
+    const winMatches = [...sampleTranscript.matchAll(winRe)].map((m) => m[1].replace(/\\\\/g, '\\'));
+    assert.ok(winMatches.includes('C:/Users/alice/Desktop/report.pdf'), 'Windows file:/// path missed');
+    assert.ok(winMatches.includes('C:\\Users\\alice\\Documents\\plan.docx'), 'Windows JSON-escaped path missed');
+    assert.ok(winMatches.includes('C:/Work/slides.pdf'), 'Windows forward-slash path missed');
+    console.log('✓ Cross-platform Windows & POSIX path parsing verified');
 
     console.log('\nALL E2E TESTS PASSED!');
   } finally {

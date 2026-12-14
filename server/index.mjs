@@ -18873,7 +18873,7 @@ var require_dist = __commonJS({
 import fs2 from "node:fs/promises";
 import path2 from "node:path";
 import os2 from "node:os";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -28796,15 +28796,39 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 var DEFAULT_CHUNK_SIZE = 1536 * 1024;
 var MAX_CHUNK_SIZE = 3 * 1024 * 1024;
 var SUPPORTED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx"]);
+function normalizeInputPath(raw, platform = process.platform) {
+  let trimmed = raw.trim();
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      if (platform === "win32" || /^file:\/\/\/[A-Za-z]:/i.test(trimmed)) {
+        trimmed = decodeURIComponent(trimmed.replace(/^file:\/\/\//i, ""));
+      } else {
+        trimmed = fileURLToPath(trimmed);
+      }
+    } catch {
+      trimmed = trimmed.replace(/^file:\/\//i, "");
+      try {
+        trimmed = decodeURIComponent(trimmed);
+      } catch {
+      }
+    }
+  }
+  if (/^\/[A-Za-z]:[\\/]/.test(trimmed)) {
+    trimmed = trimmed.slice(1);
+  }
+  if (trimmed === "~") return os.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
 function expandPath(raw) {
-  const trimmed = raw.trim().replace(/^file:\/\//, "");
-  const decoded = trimmed.startsWith("/") ? decodeURIComponent(trimmed) : trimmed;
-  if (decoded === "~") return os.homedir();
-  if (decoded.startsWith("~/")) return path.join(os.homedir(), decoded.slice(2));
-  return path.resolve(decoded);
+  const normalized = normalizeInputPath(raw);
+  return path.resolve(normalized);
 }
 async function readRecentFiles(recentJsonPath2) {
   try {
@@ -28940,16 +28964,243 @@ async function readFileChunk(dataDir2, recentJsonPath2, rawPath, offset = 0, len
     dataBase64: buf.toString("base64")
   };
 }
-async function openExternalFile(rawPath) {
+async function exists(p2) {
+  try {
+    await fs.access(p2);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function listOpenWithApps(rawPath) {
+  const ext = path.extname(normalizeInputPath(rawPath)).toLowerCase();
+  const isPdf = ext === ".pdf";
+  const apps = [
+    { id: "__default__", name: "\u7CFB\u7EDF\u9ED8\u8BA4\u5E94\u7528", icon: "\u26A1" }
+  ];
+  if (process.platform === "darwin") {
+    const appRoots = [
+      "/System/Applications",
+      "/Applications",
+      path.join(os.homedir(), "Applications")
+    ];
+    const candidates = isPdf ? [
+      { bundle: "Preview.app", label: "\u9884\u89C8 (Preview)", icon: "\u{1F50D}" },
+      { bundle: "Adobe Acrobat.app", label: "Adobe Acrobat", icon: "\u{1F4D5}" },
+      { bundle: "Adobe Acrobat Reader.app", label: "Adobe Acrobat Reader", icon: "\u{1F4D5}" },
+      { bundle: "PDF Expert.app", label: "PDF Expert", icon: "\u{1F4C4}" },
+      { bundle: "WPS Office.app", label: "WPS Office", icon: "\u{1F4DD}" },
+      { bundle: "wpsoffice.app", label: "WPS Office", icon: "\u{1F4DD}" },
+      { bundle: "Google Chrome.app", label: "Google Chrome", icon: "\u{1F310}" },
+      { bundle: "Microsoft Edge.app", label: "Microsoft Edge", icon: "\u{1F310}" },
+      { bundle: "Safari.app", label: "Safari \u6D4F\u89C8\u5668", icon: "\u{1F9ED}" },
+      { bundle: "Arc.app", label: "Arc \u6D4F\u89C8\u5668", icon: "\u{1F310}" },
+      { bundle: "Firefox.app", label: "Firefox", icon: "\u{1F98A}" },
+      { bundle: "Skim.app", label: "Skim", icon: "\u{1F4D6}" },
+      { bundle: "Books.app", label: "\u56FE\u4E66 (Books)", icon: "\u{1F4DA}" }
+    ] : [
+      { bundle: "Microsoft Word.app", label: "Microsoft Word", icon: "\u{1F4D8}" },
+      { bundle: "Pages.app", label: "Pages \u6587\u7A3F", icon: "\u{1F4C4}" },
+      { bundle: "WPS Office.app", label: "WPS Office", icon: "\u{1F4DD}" },
+      { bundle: "wpsoffice.app", label: "WPS Office", icon: "\u{1F4DD}" },
+      { bundle: "LibreOffice.app", label: "LibreOffice", icon: "\u{1F4C3}" },
+      { bundle: "ONLYOFFICE.app", label: "ONLYOFFICE", icon: "\u{1F4C4}" },
+      { bundle: "TextEdit.app", label: "\u6587\u672C\u7F16\u8F91 (TextEdit)", icon: "\u270F\uFE0F" }
+    ];
+    const seenLabels = /* @__PURE__ */ new Set();
+    for (const c of candidates) {
+      if (seenLabels.has(c.label)) continue;
+      for (const rootDir of appRoots) {
+        const full = path.join(rootDir, c.bundle);
+        if (await exists(full)) {
+          seenLabels.add(c.label);
+          apps.push({ id: full, name: c.label, icon: c.icon, path: full });
+          break;
+        }
+      }
+    }
+    apps.push({ id: "__browse_app__", name: "\u9009\u62E9\u5176\u4ED6\u5E94\u7528\u7A0B\u5E8F...", icon: "\u{1F9E9}" });
+    return apps;
+  }
+  if (process.platform === "win32") {
+    const pf = process.env.ProgramFiles || "C:\\Program Files";
+    const pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const winCandidates = isPdf ? [
+      {
+        label: "Microsoft Edge",
+        icon: "\u{1F310}",
+        paths: [
+          path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+          path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe")
+        ]
+      },
+      {
+        label: "Google Chrome",
+        icon: "\u{1F310}",
+        paths: [
+          path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+          path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+          path.join(localApp, "Google", "Chrome", "Application", "chrome.exe")
+        ]
+      },
+      {
+        label: "Adobe Acrobat",
+        icon: "\u{1F4D5}",
+        paths: [
+          path.join(pf, "Adobe", "Acrobat DC", "Acrobat", "Acrobat.exe"),
+          path.join(pf86, "Adobe", "Acrobat Reader DC", "Reader", "AcroRd32.exe")
+        ]
+      },
+      {
+        label: "WPS Office",
+        icon: "\u{1F4DD}",
+        paths: [
+          path.join(localApp, "Kingsoft", "WPS Office", "ksolaunch.exe"),
+          path.join(pf86, "Kingsoft", "WPS Office", "ksolaunch.exe")
+        ]
+      },
+      {
+        label: "Foxit PDF Reader",
+        icon: "\u{1F4C4}",
+        paths: [
+          path.join(pf86, "Foxit Software", "Foxit PDF Reader", "FoxitPDFReader.exe"),
+          path.join(pf, "Foxit Software", "Foxit PDF Reader", "FoxitPDFReader.exe")
+        ]
+      },
+      {
+        label: "SumatraPDF",
+        icon: "\u{1F4D6}",
+        paths: [
+          path.join(localApp, "SumatraPDF", "SumatraPDF.exe"),
+          path.join(pf, "SumatraPDF", "SumatraPDF.exe")
+        ]
+      }
+    ] : [
+      {
+        label: "Microsoft Word",
+        icon: "\u{1F4D8}",
+        paths: [
+          path.join(pf, "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
+          path.join(pf86, "Microsoft Office", "root", "Office16", "WINWORD.EXE")
+        ]
+      },
+      {
+        label: "WPS Office",
+        icon: "\u{1F4DD}",
+        paths: [
+          path.join(localApp, "Kingsoft", "WPS Office", "ksolaunch.exe"),
+          path.join(pf86, "Kingsoft", "WPS Office", "ksolaunch.exe")
+        ]
+      },
+      {
+        label: "LibreOffice Writer",
+        icon: "\u{1F4C3}",
+        paths: [
+          path.join(pf, "LibreOffice", "program", "swriter.exe"),
+          path.join(pf86, "LibreOffice", "program", "swriter.exe")
+        ]
+      }
+    ];
+    for (const c of winCandidates) {
+      for (const p2 of c.paths) {
+        if (await exists(p2)) {
+          apps.push({ id: p2, name: c.label, icon: c.icon, path: p2 });
+          break;
+        }
+      }
+    }
+    apps.push({ id: "__win_openwith__", name: "\u6253\u5F00 Windows \u201C\u6253\u5F00\u65B9\u5F0F\u201D\u7A97\u53E3...", icon: "\u{1F9E9}" });
+    return apps;
+  }
+  const linuxBins = isPdf ? [
+    { id: "evince", name: "Document Viewer (Evince)", icon: "\u{1F4C4}" },
+    { id: "okular", name: "Okular", icon: "\u{1F4C4}" },
+    { id: "google-chrome", name: "Google Chrome", icon: "\u{1F310}" },
+    { id: "firefox", name: "Firefox", icon: "\u{1F98A}" }
+  ] : [
+    { id: "libreoffice", name: "LibreOffice", icon: "\u{1F4C3}" },
+    { id: "wps", name: "WPS Office", icon: "\u{1F4DD}" }
+  ];
+  for (const b of linuxBins) {
+    if (await exists(`/usr/bin/${b.id}`)) {
+      apps.push({ id: `/usr/bin/${b.id}`, name: b.name, icon: b.icon });
+    }
+  }
+  return apps;
+}
+async function openExternalFile(rawPath, appId) {
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
   if (!SUPPORTED_EXTS.has(ext) && ext !== ".doc") {
     throw new Error("\u4EC5\u5141\u8BB8\u6253\u5F00 .pdf / .docx / .doc \u6587\u4EF6");
   }
   await fs.access(resolved);
-  const cmd = process.platform === "darwin" ? "open" : "xdg-open";
+  const targetApp = appId?.trim() || "__default__";
+  if (process.platform === "darwin") {
+    if (targetApp === "__default__") {
+      await new Promise((resolve, reject) => {
+        execFile("open", [resolved], (err) => err ? reject(err) : resolve());
+      });
+    } else if (targetApp === "__browse_app__") {
+      const chosenApp = await new Promise((resolve, reject) => {
+        execFile(
+          "osascript",
+          [
+            "-e",
+            'POSIX path of (choose file of type {"com.apple.application-bundle"} with prompt "\u9009\u62E9\u7528\u4E8E\u6253\u5F00\u6B64\u6587\u6863\u7684\u8F6F\u4EF6" default location (POSIX file "/Applications"))'
+          ],
+          (err, stdout) => {
+            if (err) reject(err);
+            else resolve(stdout.trim());
+          }
+        );
+      });
+      if (!chosenApp) {
+        return path.basename(resolved);
+      }
+      await new Promise((resolve, reject) => {
+        execFile("open", ["-a", chosenApp, resolved], (err) => err ? reject(err) : resolve());
+      });
+    } else {
+      if (!targetApp.endsWith(".app") || !await exists(targetApp)) {
+        throw new Error(`\u627E\u4E0D\u5230\u6240\u9009\u5E94\u7528: ${targetApp}`);
+      }
+      await new Promise((resolve, reject) => {
+        execFile("open", ["-a", targetApp, resolved], (err) => err ? reject(err) : resolve());
+      });
+    }
+    return path.basename(resolved);
+  }
+  if (process.platform === "win32") {
+    if (targetApp === "__default__") {
+      await new Promise((resolve, reject) => {
+        execFile("explorer.exe", [resolved], (err) => {
+          if (err && err.code === "ENOENT") reject(err);
+          else resolve();
+        });
+      });
+    } else if (targetApp === "__win_openwith__") {
+      await new Promise((resolve, reject) => {
+        execFile(
+          "rundll32.exe",
+          ["shell32.dll,OpenAs_RunDLL", resolved],
+          (err) => err ? reject(err) : resolve()
+        );
+      });
+    } else {
+      if (!targetApp.toLowerCase().endsWith(".exe") || !await exists(targetApp)) {
+        throw new Error(`\u627E\u4E0D\u5230\u6240\u9009\u8F6F\u4EF6: ${targetApp}`);
+      }
+      await new Promise((resolve, reject) => {
+        execFile(targetApp, [resolved], (err) => err ? reject(err) : resolve());
+      });
+    }
+    return path.basename(resolved);
+  }
+  const bin = targetApp === "__default__" ? "xdg-open" : targetApp;
   await new Promise((resolve, reject) => {
-    execFile(cmd, [resolved], (err) => err ? reject(err) : resolve());
+    execFile(bin, [resolved], (err) => err ? reject(err) : resolve());
   });
   return path.basename(resolved);
 }
@@ -28969,7 +29220,10 @@ async function revealInFileManager(rawPath) {
     });
   } else if (process.platform === "win32") {
     await new Promise((resolve, reject) => {
-      execFile("explorer.exe", [`/select,${resolved}`], (err) => err ? reject(err) : resolve());
+      execFile("explorer.exe", [`/select,${resolved}`], (err) => {
+        if (err && err.code === "ENOENT") reject(err);
+        else resolve();
+      });
     });
   } else {
     const targetDir = st.isDirectory() ? resolved : path.dirname(resolved);
@@ -28981,7 +29235,7 @@ async function revealInFileManager(rawPath) {
 }
 
 // src/server.ts
-var __filename = fileURLToPath(import.meta.url);
+var __filename = fileURLToPath2(import.meta.url);
 var __dirname = path2.dirname(__filename);
 var APP_URI = "ui://doc-viewer/app.html";
 function parseArgs() {
@@ -29267,9 +29521,38 @@ server.registerTool(
 server.registerTool(
   "app_open_external",
   {
-    description: "Open a local .pdf or .docx file with the OS default application.",
+    description: "Open a local .pdf or .docx file with the OS default or a chosen application.",
     inputSchema: {
-      path: external_exports.string().describe("Path to the file to open externally")
+      path: external_exports.string().describe("Path to the file to open externally"),
+      appId: external_exports.string().optional().describe("Optional application path or __default__ / __browse_app__ / __win_openwith__")
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async ({ path: rawPath, appId }) => {
+    try {
+      const name = await openExternalFile(rawPath, appId);
+      return {
+        content: [{ type: "text", text: `\u5DF2\u5728\u5916\u90E8\u5E94\u7528\u4E2D\u6253\u5F00 ${name}` }],
+        structuredContent: { ok: true }
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  }
+);
+server.registerTool(
+  "app_list_open_apps",
+  {
+    description: "List installed applications suitable for opening a .pdf or .docx file.",
+    inputSchema: {
+      path: external_exports.string().describe("Path to the .pdf or .docx file")
     },
     _meta: {
       ui: {
@@ -29279,10 +29562,10 @@ server.registerTool(
   },
   async ({ path: rawPath }) => {
     try {
-      const name = await openExternalFile(rawPath);
+      const apps = await listOpenWithApps(rawPath);
       return {
-        content: [{ type: "text", text: `\u5DF2\u4F7F\u7528\u7CFB\u7EDF\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00 ${name}` }],
-        structuredContent: { ok: true }
+        content: [{ type: "text", text: `Found ${apps.length} applications` }],
+        structuredContent: { apps }
       };
     } catch (err) {
       return {

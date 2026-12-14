@@ -17,6 +17,7 @@ import {
   expandPath,
   getQuickDirs,
   listDirectory,
+  listOpenWithApps,
   openExternalFile,
   readFileChunk,
   readRecentFiles,
@@ -348,13 +349,47 @@ server.registerTool(
   },
 );
 
-// 7. App-only tool: open in macOS default app
+// 7. App-only tool: open in another application (default or chosen app)
 server.registerTool(
   'app_open_external',
   {
-    description: 'Open a local .pdf or .docx file with the OS default application.',
+    description: 'Open a local .pdf or .docx file with the OS default or a chosen application.',
     inputSchema: {
       path: z.string().describe('Path to the file to open externally'),
+      appId: z
+        .string()
+        .optional()
+        .describe('Optional application path or __default__ / __browse_app__ / __win_openwith__'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ path: rawPath, appId }) => {
+    try {
+      const name = await openExternalFile(rawPath, appId);
+      return {
+        content: [{ type: 'text', text: `已在外部应用中打开 ${name}` }],
+        structuredContent: { ok: true },
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  },
+);
+
+// 8. App-only tool: list installed applications that can open this file
+server.registerTool(
+  'app_list_open_apps',
+  {
+    description: 'List installed applications suitable for opening a .pdf or .docx file.',
+    inputSchema: {
+      path: z.string().describe('Path to the .pdf or .docx file'),
     },
     _meta: {
       ui: {
@@ -364,10 +399,10 @@ server.registerTool(
   },
   async ({ path: rawPath }) => {
     try {
-      const name = await openExternalFile(rawPath);
+      const apps = await listOpenWithApps(rawPath);
       return {
-        content: [{ type: 'text', text: `已使用系统默认应用打开 ${name}` }],
-        structuredContent: { ok: true },
+        content: [{ type: 'text', text: `Found ${apps.length} applications` }],
+        structuredContent: { apps },
       };
     } catch (err) {
       return {
