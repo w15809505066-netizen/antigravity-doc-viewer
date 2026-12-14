@@ -103,7 +103,6 @@ let activeObserver: IntersectionObserver | null = null;
 let docxBaseWidth = 794;
 let docxBaseHeight = 1123;
 let pdfZoomCommitTimer: number | undefined;
-let toastTimer: number | undefined;
 
 // --- Reliable Theme Luminance Detection (prevents white-on-white or black-on-black) ---
 function detectThemeFromBg(rawBg?: string): 'light' | 'dark' {
@@ -218,7 +217,6 @@ root.innerHTML = `
 
     <section id="viewer-pane" class="viewer-pane hidden">
       <div id="viewer-content" class="viewer-content"></div>
-      <div id="zoom-toast" class="zoom-toast">100%</div>
     </section>
   </div>
 
@@ -271,7 +269,6 @@ const btnDirUp = document.getElementById('btn-dir-up') as HTMLButtonElement;
 const dirListEl = document.getElementById('dir-list') as HTMLDivElement;
 const viewerPane = document.getElementById('viewer-pane') as HTMLElement;
 const viewerContent = document.getElementById('viewer-content') as HTMLDivElement;
-const zoomToast = document.getElementById('zoom-toast') as HTMLDivElement;
 const statusBar = document.getElementById('status-bar') as HTMLElement;
 const zoomHint = document.getElementById('zoom-hint') as HTMLSpanElement;
 const btnHideHint = document.getElementById('btn-hide-hint') as HTMLButtonElement;
@@ -319,15 +316,6 @@ function base64ToUint8Array(base64: string): Uint8Array {
 
 function clampZoom(v: number): number {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(v * 1000) / 1000));
-}
-
-function showZoomToast(scale: number) {
-  zoomToast.textContent = `${Math.round(scale * 100)}%`;
-  zoomToast.classList.add('visible');
-  window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    zoomToast.classList.remove('visible');
-  }, 900);
 }
 
 function updatePanCursor() {
@@ -771,7 +759,6 @@ function cleanupViewer() {
 function applyZoomInteractive(
   nextScale: number,
   anchor?: { clientX: number; clientY: number },
-  showToastFlag = true,
 ) {
   if (!currentDoc) return;
   const clamped = clampZoom(nextScale);
@@ -790,7 +777,6 @@ function applyZoomInteractive(
 
   zoomScale = clamped;
   updateZoomControls();
-  if (showToastFlag) showZoomToast(zoomScale);
 
   if (currentDoc.ext === 'docx') {
     applyDocxZoom();
@@ -932,6 +918,9 @@ async function layoutPdfPages() {
   const estH = Math.floor(baseViewport.height * effectiveScale);
 
   for (let i = 1; i <= pdfPageCount; i++) {
+    const block = document.createElement('div');
+    block.className = 'pdf-page-block';
+
     const wrap = document.createElement('div');
     wrap.className = 'pdf-page-wrap';
     wrap.dataset.page = String(i);
@@ -941,9 +930,10 @@ async function layoutPdfPages() {
     const num = document.createElement('div');
     num.className = 'pdf-page-num';
     num.textContent = `${i} / ${pdfPageCount}`;
-    wrap.appendChild(num);
 
-    viewerContent.appendChild(wrap);
+    block.appendChild(wrap);
+    block.appendChild(num);
+    viewerContent.appendChild(block);
     activeObserver.observe(wrap);
   }
   updatePanCursor();
@@ -1052,7 +1042,6 @@ viewerPane.addEventListener('dblclick', (e) => {
     fitWidth = true;
     if (currentDoc.ext === 'pdf') void layoutPdfPages();
     else applyDocxZoom();
-    showZoomToast(zoomScale);
   }
 });
 
@@ -1119,7 +1108,7 @@ btnZoomIn.onclick = () => applyZoomInteractive(zoomScale + 0.15);
 zoomSlider.oninput = () => {
   const val = parseInt(zoomSlider.value, 10) / 100;
   if (!Number.isNaN(val)) {
-    applyZoomInteractive(val, undefined, true);
+    applyZoomInteractive(val);
   }
 };
 
@@ -1127,7 +1116,6 @@ btnFit.onclick = () => {
   fitWidth = true;
   if (currentDoc?.ext === 'pdf') void layoutPdfPages();
   else applyDocxZoom();
-  showZoomToast(zoomScale);
 };
 
 btnWheelZoom.onclick = () => {
