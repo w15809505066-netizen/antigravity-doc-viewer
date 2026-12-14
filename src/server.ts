@@ -11,15 +11,18 @@ import {
   RESOURCE_MIME_TYPE,
 } from '@modelcontextprotocol/ext-apps/server';
 import {
+  BROWSABLE_EXTS,
   DEFAULT_CHUNK_SIZE,
   MAX_CHUNK_SIZE,
-  SUPPORTED_EXTS,
+  convertWithLibreOffice,
+  detectLibreOffice,
   expandPath,
   getFileStat,
   getQuickDirs,
   listDirectory,
   listOpenWithApps,
   openExternalFile,
+  openSafeExternalUrl,
   readFileChunk,
   readRecentFiles,
   recordRecentFile,
@@ -104,13 +107,13 @@ async function handlePreviewDocument(rawPath?: string, locationLabel = '侧边�
     }
 
     const ext = path.extname(resolved).toLowerCase();
-    if (!SUPPORTED_EXTS.has(ext)) {
+    if (!BROWSABLE_EXTS.has(ext)) {
       const listing = await listDirectory(path.dirname(resolved));
       return {
         content: [
           {
             type: 'text' as const,
-            text: `暂不支持直接预览 ${ext || '该类型'} 文件（目前支持 .pdf、.docx 和 .pptx）：${resolved}`,
+            text: `暂不支持直接预览 ${ext || '该类型'} 文件（目前支持 .pdf、.docx、.pptx、.doc 和 .ppt）：${resolved}`,
           },
         ],
         structuredContent: {
@@ -118,7 +121,7 @@ async function handlePreviewDocument(rawPath?: string, locationLabel = '侧边�
           ...listing,
           recentFiles,
           quickDirs,
-          error: `暂不支持直接预览 ${ext || '该类型'} 文件，目前支持 .pdf、.docx 和 .pptx。`,
+          error: `暂不支持直接预览 ${ext || '该类型'} 文件，目前支持 .pdf、.docx、.pptx、.doc 和 .ppt。`,
         },
       };
     }
@@ -495,6 +498,92 @@ server.registerTool(
       return {
         content: [{ type: 'text', text: `Saved snapshot: ${res.path}` }],
         structuredContent: res,
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  },
+);
+
+// 12. App-only tool: check whether LibreOffice is installed
+server.registerTool(
+  'app_check_libreoffice',
+  {
+    description: 'Check if LibreOffice is installed for optional high-fidelity rendering.',
+    inputSchema: {},
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async () => {
+    const status = await detectLibreOffice();
+    return {
+      content: [{ type: 'text', text: status.installed ? `LibreOffice: ${status.path}` : 'LibreOffice not installed' }],
+      structuredContent: status,
+    };
+  },
+);
+
+// 13. App-only tool: convert Office document to cached PDF using LibreOffice
+server.registerTool(
+  'app_convert_with_libreoffice',
+  {
+    description: 'Convert a local Office document (.docx/.doc/.pptx/.ppt) to a cached high-fidelity PDF via LibreOffice.',
+    inputSchema: {
+      path: z.string().describe('Path to the local Office document'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ path: rawPath }) => {
+    try {
+      const res = await convertWithLibreOffice(dataDir, rawPath);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: res.installed ? `Converted to PDF: ${res.pdfPath}` : 'LibreOffice not installed',
+          },
+        ],
+        structuredContent: res,
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  },
+);
+
+// 14. App-only tool: open official LibreOffice download page in browser
+server.registerTool(
+  'app_open_download_url',
+  {
+    description: 'Open the official LibreOffice download page in the default browser.',
+    inputSchema: {
+      url: z.string().describe('Official LibreOffice download URL'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ url }) => {
+    try {
+      await openSafeExternalUrl(url);
+      return {
+        content: [{ type: 'text', text: `Opened ${url}` }],
+        structuredContent: { ok: true },
       };
     } catch (err) {
       return {

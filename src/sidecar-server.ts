@@ -4,12 +4,15 @@ import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_CHUNK_SIZE,
+  convertWithLibreOffice,
+  detectLibreOffice,
   findConversationDocs,
   getFileStat,
   getQuickDirs,
   listDirectory,
   listOpenWithApps,
   openExternalFile,
+  openSafeExternalUrl,
   readFileChunk,
   readRecentFiles,
   revealInFileManager,
@@ -108,6 +111,19 @@ async function main() {
 
   app.api('/api/app_save_snapshot', async (data: { pngDataUrl: string }) => {
     return saveAnnotationSnapshot(dataDir, data.pngDataUrl);
+  });
+
+  app.api('/api/app_check_libreoffice', async () => {
+    return detectLibreOffice();
+  });
+
+  app.api('/api/app_convert_with_libreoffice', async (data: { path: string }) => {
+    return convertWithLibreOffice(dataDir, data.path);
+  });
+
+  app.api('/api/app_open_download_url', async (data: { url: string }) => {
+    await openSafeExternalUrl(data.url);
+    return { ok: true };
   });
 
   await app.run();

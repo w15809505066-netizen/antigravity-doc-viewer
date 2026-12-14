@@ -53,10 +53,19 @@ interface QuickDir {
 
 interface CurrentDoc {
   name: string;
-  ext: 'pdf' | 'docx' | 'pptx';
+  ext: 'pdf' | 'docx' | 'pptx' | 'doc' | 'ppt';
   path?: string;
   size: number;
   bytes: Uint8Array;
+  renderedAsPdf?: boolean;
+}
+
+interface LibreOfficePromptInfo {
+  platform: string;
+  installHint: string;
+  downloadUrl: string;
+  targetFilePath?: string;
+  reasonLegacy?: boolean;
 }
 
 interface ConversationDoc {
@@ -117,6 +126,8 @@ let pdfRenderedScale = 1.0;
 let zoomScale = 1.0;
 let fitWidth = true;
 let wheelZoomMode = false;
+let highFidelityMode = false;
+let pendingLoInfo: LibreOfficePromptInfo | null = null;
 let annotateMode = false;
 let annotations: AnnotationItem[] = [];
 let nextAnnoId = 1;
@@ -217,7 +228,8 @@ root.innerHTML = `
         <button id="btn-zoom-in" class="btn btn-icon" title="放大 (⌘/Ctrl + 滚轮向上)">+</button>
         <button id="btn-fit" class="btn btn-active" title="适应宽度">适宽</button>
         <button id="btn-wheel-zoom" class="btn" title="开启后直接滚动鼠标滚轮即可缩放（不按 Ctrl/⌘ 也能缩放）">🖱️ 滚轮缩放</button>
-        <button id="btn-annotate" class="btn" title="开启后可在 Word 中划词/点段落，或在 PDF 上拉框标注修改要求，一键发给 AI 直接改文档">✏️ 标注修改</button>
+        <button id="btn-hifi" class="btn" style="display:none" title="使用 LibreOffice 高保真渲染（完美还原复杂图表/SmartArt/公式，支持旧版 .doc/.ppt）">✨ 高保真</button>
+        <button id="btn-annotate" class="btn" title="开启后可在 Word 中划词/点段落，或在 PDF/PPT 上拉框标注修改要求，一键发给 AI 直接改文档">✏️ 标注修改</button>
         <button id="btn-reload" class="btn" style="display:none" title="从磁盘重新加载当前文档">🔄 刷新</button>
       </div>
     </div>
@@ -292,6 +304,24 @@ root.innerHTML = `
     </div>
   </div>
 
+  <div id="lo-modal-backdrop" class="anno-modal-backdrop">
+    <div class="anno-modal" role="dialog" aria-modal="true">
+      <div class="anno-modal-header">
+        <span id="lo-modal-title">✨ 未检测到 LibreOffice</span>
+        <button id="btn-lo-cancel-x" class="status-bar-close" title="关闭">✕</button>
+      </div>
+      <div id="lo-modal-desc" class="lo-modal-desc">
+        开启「高保真模式」或预览旧版 .doc / .ppt 需要本机安装免费开源的 <strong>LibreOffice</strong>。是否需要我帮你自动下载安装？
+      </div>
+      <div id="lo-modal-cmd" class="lo-modal-cmd"></div>
+      <div class="anno-modal-actions">
+        <button id="btn-lo-cancel" class="btn">暂不安装</button>
+        <button id="btn-lo-download" class="btn">🌐 打开官网手动下载</button>
+        <button id="btn-lo-ai-install" class="btn btn-primary">🤖 让 AI 帮我下载安装</button>
+      </div>
+    </div>
+  </div>
+
   <div id="drag-overlay" class="drag-overlay">
     <div class="drag-overlay-card">释放鼠标立即预览 PDF / Word / PPT 文档</div>
   </div>
@@ -313,8 +343,16 @@ const btnZoomIn = document.getElementById('btn-zoom-in') as HTMLButtonElement;
 const zoomSlider = document.getElementById('zoom-slider') as HTMLInputElement;
 const btnFit = document.getElementById('btn-fit') as HTMLButtonElement;
 const btnWheelZoom = document.getElementById('btn-wheel-zoom') as HTMLButtonElement;
+const btnHifi = document.getElementById('btn-hifi') as HTMLButtonElement;
 const btnAnnotate = document.getElementById('btn-annotate') as HTMLButtonElement;
 const btnReload = document.getElementById('btn-reload') as HTMLButtonElement;
+const loModalBackdrop = document.getElementById('lo-modal-backdrop') as HTMLDivElement;
+const loModalDesc = document.getElementById('lo-modal-desc') as HTMLDivElement;
+const loModalCmd = document.getElementById('lo-modal-cmd') as HTMLDivElement;
+const btnLoCancelX = document.getElementById('btn-lo-cancel-x') as HTMLButtonElement;
+const btnLoCancel = document.getElementById('btn-lo-cancel') as HTMLButtonElement;
+const btnLoDownload = document.getElementById('btn-lo-download') as HTMLButtonElement;
+const btnLoAiInstall = document.getElementById('btn-lo-ai-install') as HTMLButtonElement;
 const annoBar = document.getElementById('anno-bar') as HTMLDivElement;
 const annoBarGuide = document.getElementById('anno-bar-guide') as HTMLSpanElement;
 const annoBarActions = document.getElementById('anno-bar-actions') as HTMLDivElement;
@@ -409,6 +447,10 @@ function docIcon(ext?: string): string {
   return '📘';
 }
 
+function isPdfViewActive(): boolean {
+  return Boolean(currentDoc && (currentDoc.ext === 'pdf' || currentDoc.renderedAsPdf));
+}
+
 function updatePanCursor() {
   const canPan =
     Boolean(currentDoc) &&
@@ -416,9 +458,10 @@ function updatePanCursor() {
     (viewerPane.scrollWidth > viewerPane.clientWidth + 4 ||
       viewerPane.scrollHeight > viewerPane.clientHeight + 4);
   viewerPane.classList.toggle('can-pan', canPan);
-  viewerPane.classList.toggle('annotate-docx', Boolean(currentDoc?.ext === 'docx' && annotateMode));
-  viewerPane.classList.toggle('annotate-pptx', Boolean(currentDoc?.ext === 'pptx' && annotateMode));
-  viewerPane.classList.toggle('annotate-pdf', Boolean(currentDoc?.ext === 'pdf' && annotateMode));
+  const pdfActive = isPdfViewActive();
+  viewerPane.classList.toggle('annotate-docx', Boolean(!pdfActive && currentDoc?.ext === 'docx' && annotateMode));
+  viewerPane.classList.toggle('annotate-pptx', Boolean(!pdfActive && currentDoc?.ext === 'pptx' && annotateMode));
+  viewerPane.classList.toggle('annotate-pdf', Boolean(pdfActive && annotateMode));
 }
 
 function updateAnnotationBar() {
@@ -465,8 +508,8 @@ function updateAnnotationBar() {
     annoBarActions.style.display = 'none';
     annoListEl.style.display = 'none';
     annoBarGuide.textContent =
-      currentDoc?.ext === 'pdf'
-        ? '✏️ 标注模式已开启：在 PDF 页面上按住鼠标左键拉框圈出要改的位置，松手输入修改要求即可让 AI 修改'
+      isPdfViewActive()
+        ? '✏️ 标注模式已开启：在页面上按住鼠标左键拉框圈出要改的位置，松手输入修改要求即可让 AI 修改原文档'
         : currentDoc?.ext === 'pptx'
           ? '✏️ 标注模式已开启：按住鼠标左键拉框圈选任意区域（含空白处，方便美化排版或新增内容），或直接单击文本框修改文字'
           : '✏️ 标注模式已开启：划词选中文字 或 直接点击任意段落 / 表格单元格，输入修改要求即可让 AI 直接修改文档';
@@ -527,6 +570,7 @@ function updateLayout() {
     controlsBar.style.display = 'none';
     pdfControls.style.display = 'none';
     zoomControls.style.display = 'none';
+    btnHifi.style.display = 'none';
     annoBar.style.display = 'none';
     btnReload.style.display = 'none';
     statusBar.style.display = 'none';
@@ -554,11 +598,13 @@ function updateLayout() {
   docTitle.textContent = currentDoc.name;
   docTitle.title = currentDoc.path || currentDoc.name;
   docBadge.style.display = 'inline-flex';
-  docBadge.textContent = currentDoc.ext.toUpperCase();
+  docBadge.textContent = currentDoc.renderedAsPdf
+    ? `${currentDoc.ext.toUpperCase()} · 高保真`
+    : currentDoc.ext.toUpperCase();
   docBadge.className = `badge ${
     currentDoc.ext === 'pdf'
       ? 'badge-pdf'
-      : currentDoc.ext === 'pptx'
+      : currentDoc.ext === 'pptx' || currentDoc.ext === 'ppt'
         ? 'badge-pptx'
         : 'badge-docx'
   }`;
@@ -566,6 +612,10 @@ function updateLayout() {
   controlsBar.style.display = 'flex';
   pdfControls.style.display = pdfPageCount > 0 ? 'flex' : 'none';
   zoomControls.style.display = 'flex';
+  const isOfficeDoc = currentDoc.ext !== 'pdf';
+  btnHifi.style.display = isOfficeDoc && currentDoc.path && backendReady ? 'inline-flex' : 'none';
+  btnHifi.classList.toggle('btn-active', Boolean(currentDoc.renderedAsPdf));
+  btnHifi.textContent = currentDoc.renderedAsPdf ? '✨ 高保真 (已开)' : '✨ 高保真';
   btnReload.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
   btnAnnotate.style.display = currentDoc.path && canSendMessage ? 'inline-flex' : 'none';
   btnRevealLoc.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
@@ -814,21 +864,189 @@ async function refreshRecent() {
   }
 }
 
+function openLoInstallModal(info: LibreOfficePromptInfo) {
+  pendingLoInfo = info;
+  loModalDesc.innerHTML = info.reasonLegacy
+    ? '旧版 <strong>.doc / .ppt</strong> 格式需要本机安装免费开源的 <strong>LibreOffice</strong> 才能直接预览。是否需要我帮你下载安装？'
+    : '<strong>高保真模式</strong>会通过免费开源的 <strong>LibreOffice</strong> 精准还原复杂图表、SmartArt 与公式排版（约 200–350 MB）。未检测到本机已安装，是否需要帮你下载安装？';
+  const osLabel = info.platform === 'darwin' ? 'macOS' : info.platform === 'win32' ? 'Windows' : 'Linux';
+  loModalCmd.textContent = `${osLabel} 推荐安装命令：${info.installHint}`;
+  btnLoAiInstall.style.display = canSendMessage ? 'inline-flex' : 'none';
+  loModalBackdrop.classList.add('open');
+}
+
+function closeLoInstallModal() {
+  pendingLoInfo = null;
+  loModalBackdrop.classList.remove('open');
+}
+
+async function readServerFileBytes(
+  filePath: string,
+  silent = false,
+  displayName?: string,
+): Promise<{ bytes: Uint8Array; name: string; ext: string; resolvedPath: string }> {
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  let totalSize = 0;
+  let fileName = displayName || getPathBasename(filePath);
+  let ext = filePath.split('.').pop()?.toLowerCase() || 'pdf';
+  let resolvedPath = filePath;
+
+  while (true) {
+    const res = await callBackend<{
+      dataBase64: string;
+      offset: number;
+      length: number;
+      totalSize: number;
+      hasMore: boolean;
+      nextOffset: number;
+      name: string;
+      ext: string;
+      path: string;
+    }>('app_read_file_chunk', { path: filePath, offset });
+
+    fileName = displayName || res.name || fileName;
+    ext = res.ext || ext;
+    resolvedPath = res.path || resolvedPath;
+    totalSize = res.totalSize;
+
+    chunks.push(base64ToUint8Array(res.dataBase64));
+
+    const pct = totalSize > 0 ? Math.round((res.nextOffset / totalSize) * 100) : 100;
+    if (!silent) {
+      showStatus(`正在加载 ${fileName} (${pct}%)...`, false, pct);
+    }
+
+    if (!res.hasMore) break;
+    offset = res.nextOffset;
+  }
+
+  const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+  const merged = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.byteLength;
+  }
+  return { bytes: merged, name: fileName, ext, resolvedPath };
+}
+
+async function loadFileHighFidelity(
+  filePath: string,
+  options?: { preserveScroll?: boolean; silent?: boolean; reasonLegacy?: boolean },
+): Promise<boolean> {
+  if (!backendReady) return false;
+  const savedScrollLeft = options?.preserveScroll ? viewerPane.scrollLeft : 0;
+  const savedScrollTop = options?.preserveScroll ? viewerPane.scrollTop : 0;
+  const savedFitWidth = options?.preserveScroll ? fitWidth : true;
+  const savedZoomScale = options?.preserveScroll ? zoomScale : 1.0;
+
+  if (!options?.silent) {
+    browserOpen = false;
+    viewerPane.classList.remove('hidden');
+    showStatus('✨ 正在使用 LibreOffice 进行高保真渲染（首次需 1–3 秒）...', false, 35);
+  }
+
+  try {
+    const conv = await callBackend<{
+      installed: boolean;
+      pdfPath?: string;
+      cached?: boolean;
+      size?: number;
+      platform: string;
+      installHint: string;
+      downloadUrl: string;
+    }>('app_convert_with_libreoffice', { path: filePath });
+
+    if (!conv.installed || !conv.pdfPath) {
+      if (options?.reasonLegacy) {
+        browserOpen = true;
+        updateLayout();
+      } else if (currentDoc) {
+        // Restore existing view if user clicked High-Fidelity on an already-open docx/pptx
+        await openDocumentBytes(currentDoc, {
+          fitWidth: savedFitWidth,
+          zoomScale: savedZoomScale,
+          scrollLeft: savedScrollLeft,
+          scrollTop: savedScrollTop,
+        });
+      }
+      openLoInstallModal({
+        platform: conv.platform,
+        installHint: conv.installHint,
+        downloadUrl: conv.downloadUrl,
+        targetFilePath: filePath,
+        reasonLegacy: options?.reasonLegacy,
+      });
+      return false;
+    }
+
+    const origName = getPathBasename(filePath);
+    const origExtRaw = origName.split('.').pop()?.toLowerCase() || 'docx';
+    const origExt = (
+      ['pdf', 'docx', 'pptx', 'doc', 'ppt'].includes(origExtRaw) ? origExtRaw : 'docx'
+    ) as CurrentDoc['ext'];
+
+    const { bytes } = await readServerFileBytes(conv.pdfPath, options?.silent, origName);
+    highFidelityMode = true;
+    await openDocumentBytes(
+      {
+        name: origName,
+        ext: origExt,
+        path: filePath,
+        size: bytes.byteLength,
+        bytes,
+        renderedAsPdf: true,
+      },
+      options?.preserveScroll
+        ? {
+            fitWidth: savedFitWidth,
+            zoomScale: savedZoomScale,
+            scrollLeft: savedScrollLeft,
+            scrollTop: savedScrollTop,
+          }
+        : undefined,
+    );
+    await syncCurrentFileMtime();
+    startFileWatch();
+    void refreshRecent();
+    if (!options?.silent) {
+      showStatusNotice(
+        conv.cached
+          ? '✨ 已开启 LibreOffice 高保真预览（命中缓存）'
+          : '✨ 已开启 LibreOffice 高保真预览',
+      );
+    }
+    return true;
+  } catch (err) {
+    showStatus(
+      `LibreOffice 高保真渲染失败：${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+    return false;
+  }
+}
+
 async function loadFileFromServer(
   filePath: string,
-  options?: { preserveScroll?: boolean; silent?: boolean },
+  options?: { preserveScroll?: boolean; silent?: boolean; forceFast?: boolean },
 ) {
   if (!backendReady) return;
   const lower = filePath.toLowerCase();
-  if (lower.endsWith('.doc') || lower.endsWith('.ppt')) {
-    browserOpen = false;
-    currentDoc = null;
-    updateLayout();
-    showStatus(
-      `暂不支持旧版二进制 ${lower.endsWith('.ppt') ? '.ppt' : '.doc'} 格式直接渲染。请先另存为 ${lower.endsWith('.ppt') ? '.pptx' : '.docx'}，或用系统软件打开。`,
-      true,
-    );
+  const isLegacy = lower.endsWith('.doc') || lower.endsWith('.ppt');
+  if (isLegacy) {
+    await loadFileHighFidelity(filePath, {
+      preserveScroll: options?.preserveScroll,
+      silent: options?.silent,
+      reasonLegacy: true,
+    });
     return;
+  }
+
+  if (highFidelityMode && !options?.forceFast && !lower.endsWith('.pdf')) {
+    const ok = await loadFileHighFidelity(filePath, options);
+    if (ok) return;
+    highFidelityMode = false;
   }
 
   const savedScrollLeft = options?.preserveScroll ? viewerPane.scrollLeft : 0;
@@ -843,63 +1061,21 @@ async function loadFileFromServer(
   }
 
   try {
-    const chunks: Uint8Array[] = [];
-    let offset = 0;
-    let totalSize = 0;
-    let fileName = getPathBasename(filePath);
-    let ext: 'pdf' | 'docx' | 'pptx' = lower.endsWith('.docx')
-      ? 'docx'
-      : lower.endsWith('.pptx')
-        ? 'pptx'
-        : 'pdf';
-    let resolvedPath = filePath;
-
-    while (true) {
-      const res = await callBackend<{
-        dataBase64: string;
-        offset: number;
-        length: number;
-        totalSize: number;
-        hasMore: boolean;
-        nextOffset: number;
-        name: string;
-        ext: string;
-        path: string;
-      }>('app_read_file_chunk', { path: filePath, offset });
-
-      fileName = res.name || fileName;
-      ext = res.ext === 'docx' ? 'docx' : res.ext === 'pptx' ? 'pptx' : 'pdf';
-      resolvedPath = res.path || resolvedPath;
-      totalSize = res.totalSize;
-
-      const bytes = base64ToUint8Array(res.dataBase64);
-      chunks.push(bytes);
-
-      const loaded = res.nextOffset;
-      const pct = totalSize > 0 ? Math.round((loaded / totalSize) * 100) : 100;
-      if (!options?.silent) {
-        showStatus(`正在加载 ${fileName} (${pct}%)...`, false, pct);
-      }
-
-      if (!res.hasMore) break;
-      offset = res.nextOffset;
-    }
-
-    const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
-    const merged = new Uint8Array(totalLen);
-    let pos = 0;
-    for (const c of chunks) {
-      merged.set(c, pos);
-      pos += c.byteLength;
-    }
+    const { bytes, name, ext: rawExt, resolvedPath } = await readServerFileBytes(
+      filePath,
+      options?.silent,
+    );
+    const ext: CurrentDoc['ext'] =
+      rawExt === 'docx' ? 'docx' : rawExt === 'pptx' ? 'pptx' : 'pdf';
 
     await openDocumentBytes(
       {
-        name: fileName,
+        name,
         ext,
         path: resolvedPath,
-        size: merged.byteLength,
-        bytes: merged,
+        size: bytes.byteLength,
+        bytes,
+        renderedAsPdf: false,
       },
       options?.preserveScroll
         ? { fitWidth: savedFitWidth, zoomScale: savedZoomScale, scrollLeft: savedScrollLeft, scrollTop: savedScrollTop }
@@ -1007,7 +1183,7 @@ async function openDocumentBytes(
   renderRecentFiles();
   renderDirEntries();
 
-  if (doc.ext === 'pdf') {
+  if (doc.ext === 'pdf' || doc.renderedAsPdf) {
     await renderPdf(doc.bytes);
   } else if (doc.ext === 'pptx') {
     await renderPptxDocument(doc.bytes);
@@ -1062,7 +1238,7 @@ function applyZoomInteractive(
   zoomScale = clamped;
   updateZoomControls();
 
-  if (currentDoc.ext === 'docx' || currentDoc.ext === 'pptx') {
+  if (!isPdfViewActive()) {
     applyDocxZoom();
     viewerPane.scrollLeft = Math.max(0, contentX * ratio - anchorX);
     viewerPane.scrollTop = Math.max(0, contentY * ratio - anchorY);
@@ -1084,7 +1260,7 @@ function applyZoomInteractive(
 }
 
 async function commitPdfZoomPreservingScroll() {
-  if (!pdfDoc || currentDoc?.ext !== 'pdf') return;
+  if (!pdfDoc || !isPdfViewActive()) return;
   const prevScrollRatioX =
     viewerPane.scrollWidth > 0 ? viewerPane.scrollLeft / viewerPane.scrollWidth : 0;
   const prevScrollRatioY =
@@ -1106,6 +1282,7 @@ async function renderPdf(bytes: Uint8Array) {
     const loadingTask = pdfjsLib.getDocument({
       data: copy,
       useSystemFonts: true,
+      disableFontFace: true,
       isEvalSupported: false,
     });
     pdfDoc = await loadingTask.promise;
@@ -1572,7 +1749,7 @@ viewerPane.addEventListener('dblclick', (e) => {
     applyZoomInteractive(1.5, { clientX: e.clientX, clientY: e.clientY });
   } else {
     fitWidth = true;
-    if (currentDoc.ext === 'pdf') void layoutPdfPages();
+    if (isPdfViewActive()) void layoutPdfPages();
     else applyDocxZoom();
   }
 });
@@ -1741,7 +1918,7 @@ async function sendAnnotationsToAi(items: AnnotationItem[]) {
 
 // Word (.docx) click or drag-select annotation handler
 viewerContent.addEventListener('mouseup', (e) => {
-  if (!annotateMode || currentDoc?.ext !== 'docx') return;
+  if (!annotateMode || isPdfViewActive() || currentDoc?.ext !== 'docx') return;
   if ((e.target as HTMLElement | null)?.closest('button, input, a, summary')) return;
 
   const target = e.target as HTMLElement | null;
@@ -1790,7 +1967,7 @@ let pptxDragState: {
 } | null = null;
 
 viewerContent.addEventListener('mousedown', (e) => {
-  if (!annotateMode || currentDoc?.ext !== 'pptx' || e.button !== 0) return;
+  if (!annotateMode || isPdfViewActive() || currentDoc?.ext !== 'pptx' || e.button !== 0) return;
   if ((e.target as HTMLElement | null)?.closest('button, input, a, summary, .pptx-notes')) return;
   const slideEl = (e.target as HTMLElement | null)?.closest('section.pptx-slide') as HTMLElement | null;
   if (!slideEl) return;
@@ -1926,7 +2103,7 @@ let pdfDragState: {
 } | null = null;
 
 viewerContent.addEventListener('mousedown', (e) => {
-  if (!annotateMode || currentDoc?.ext !== 'pdf' || e.button !== 0) return;
+  if (!annotateMode || !isPdfViewActive() || e.button !== 0) return;
   const pageWrap = (e.target as HTMLElement | null)?.closest('.pdf-page-wrap') as HTMLElement | null;
   if (!pageWrap) return;
   e.preventDefault();
@@ -2130,7 +2307,7 @@ btnToggleBrowser.onclick = () => {
   browserOpen = !browserOpen;
   updateLayout();
   if (fitWidth) {
-    if (currentDoc.ext === 'pdf') void layoutPdfPages();
+    if (isPdfViewActive()) void layoutPdfPages();
     else applyDocxZoom();
   }
 };
@@ -2154,13 +2331,75 @@ zoomSlider.oninput = () => {
 
 btnFit.onclick = () => {
   fitWidth = true;
-  if (currentDoc?.ext === 'pdf') void layoutPdfPages();
+  if (isPdfViewActive()) void layoutPdfPages();
   else applyDocxZoom();
 };
 
 btnWheelZoom.onclick = () => {
   wheelZoomMode = !wheelZoomMode;
   updateZoomControls();
+};
+
+btnHifi.onclick = async () => {
+  if (!currentDoc?.path || !backendReady) return;
+  if (currentDoc.renderedAsPdf) {
+    if (currentDoc.ext === 'doc' || currentDoc.ext === 'ppt') {
+      showStatusNotice('旧版 .doc / .ppt 格式需要高保真模式才能预览');
+      return;
+    }
+    highFidelityMode = false;
+    await loadFileFromServer(currentDoc.path, { preserveScroll: true, forceFast: true });
+    showStatusNotice('已切回离线快速预览模式');
+  } else {
+    await loadFileHighFidelity(currentDoc.path, { preserveScroll: true });
+  }
+};
+
+btnLoCancelX.onclick = closeLoInstallModal;
+btnLoCancel.onclick = closeLoInstallModal;
+loModalBackdrop.onclick = (e) => {
+  if (e.target === loModalBackdrop) closeLoInstallModal();
+};
+
+btnLoDownload.onclick = async () => {
+  const url = pendingLoInfo?.downloadUrl || 'https://www.libreoffice.org/download/download-libreoffice/';
+  closeLoInstallModal();
+  try {
+    await callBackend('app_open_download_url', { url });
+    showStatusNotice('🌐 已在浏览器打开 LibreOffice 官网下载页');
+  } catch (err) {
+    alert(`无法打开浏览器：${err instanceof Error ? err.message : String(err)}`);
+  }
+};
+
+btnLoAiInstall.onclick = async () => {
+  const info = pendingLoInfo;
+  closeLoInstallModal();
+  if (!canSendMessage || !info) return;
+  const lines = [
+    '[Doc Viewer 安装请求]',
+    '我在文档预览侧边栏中尝试开启 LibreOffice 高保真模式，但本机尚未安装 LibreOffice，请帮我下载并安装 LibreOffice。',
+    `- 当前系统：${info.platform}`,
+    `- 推荐安装方式：${info.installHint}`,
+    `- 官方下载页：${info.downloadUrl}`,
+  ];
+  if (info.targetFilePath) {
+    lines.push(`- 待预览文件：${info.targetFilePath}`);
+  }
+  const prompt = lines.join('\n');
+  try {
+    if (isSidecarMode && window.sidecar?.agent) {
+      await window.sidecar.agent.sendMessage(prompt);
+    } else {
+      await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: prompt }],
+      });
+    }
+    showStatusNotice('🤖 已请 AI 协助下载安装 LibreOffice');
+  } catch (err) {
+    alert(`发送安装请求失败：${err instanceof Error ? err.message : String(err)}`);
+  }
 };
 
 btnAnnotate.onclick = () => {
@@ -2329,7 +2568,7 @@ window.addEventListener('resize', () => {
   if (!currentDoc || !fitWidth) return;
   window.clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(() => {
-    if (currentDoc?.ext === 'pdf') void layoutPdfPages();
+    if (isPdfViewActive()) void layoutPdfPages();
     else if (currentDoc?.ext === 'docx' || currentDoc?.ext === 'pptx') applyDocxZoom();
   }, 180);
 });
@@ -2339,6 +2578,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeOpenExtMenu();
     closeAnnoModal();
+    closeLoInstallModal();
     return;
   }
   if (

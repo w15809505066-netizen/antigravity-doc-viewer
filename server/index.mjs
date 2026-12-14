@@ -28795,12 +28795,15 @@ function N3(Z, $, J, X, V) {
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 var DEFAULT_CHUNK_SIZE = 1536 * 1024;
 var MAX_CHUNK_SIZE = 3 * 1024 * 1024;
-var SUPPORTED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx", ".pptx"]);
+var BROWSABLE_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx", ".pptx", ".doc", ".ppt"]);
 var OPEN_ALLOWED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx", ".doc", ".pptx", ".ppt"]);
+var LIBREOFFICE_CONVERTIBLE_EXTS = /* @__PURE__ */ new Set([".docx", ".doc", ".pptx", ".ppt"]);
+var LIBREOFFICE_DOWNLOAD_URL = "https://www.libreoffice.org/download/download-libreoffice/";
 function normalizeInputPath(raw, platform = process.platform) {
   let trimmed = raw.trim();
   if (/^file:\/\//i.test(trimmed)) {
@@ -28907,7 +28910,7 @@ async function listDirectory(dirPath) {
       folders.push({ name: d2.name, path: full, isDir: true });
     } else if (d2.isFile()) {
       const ext = path.extname(d2.name).toLowerCase();
-      if (SUPPORTED_EXTS.has(ext)) {
+      if (BROWSABLE_EXTS.has(ext)) {
         try {
           const fst = await fs.stat(full);
           files.push({
@@ -28935,8 +28938,8 @@ async function listDirectory(dirPath) {
 async function readFileChunk(dataDir2, recentJsonPath2, rawPath, offset = 0, length = DEFAULT_CHUNK_SIZE) {
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
-  if (!SUPPORTED_EXTS.has(ext)) {
-    throw new Error(`\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u683C\u5F0F: ${ext}\uFF08\u4EC5\u652F\u6301 .pdf / .docx / .pptx\uFF09`);
+  if (!BROWSABLE_EXTS.has(ext)) {
+    throw new Error(`\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u683C\u5F0F: ${ext}\uFF08\u652F\u6301 .pdf / .docx / .pptx / .doc / .ppt\uFF09`);
   }
   const st = await fs.stat(resolved);
   if (!st.isFile()) {
@@ -29119,7 +29122,8 @@ async function listOpenWithApps(rawPath) {
         icon: "\u{1F4C3}",
         paths: [
           path.join(pf, "LibreOffice", "program", "simpress.exe"),
-          path.join(pf86, "LibreOffice", "program", "simpress.exe")
+          path.join(pf86, "LibreOffice", "program", "simpress.exe"),
+          path.join(localApp, "Programs", "LibreOffice", "program", "simpress.exe")
         ]
       },
       {
@@ -29153,7 +29157,8 @@ async function listOpenWithApps(rawPath) {
         icon: "\u{1F4C3}",
         paths: [
           path.join(pf, "LibreOffice", "program", "swriter.exe"),
-          path.join(pf86, "LibreOffice", "program", "swriter.exe")
+          path.join(pf86, "LibreOffice", "program", "swriter.exe"),
+          path.join(localApp, "Programs", "LibreOffice", "program", "swriter.exe")
         ]
       },
       {
@@ -29238,7 +29243,7 @@ async function openExternalFile(rawPath, appId) {
   if (process.platform === "win32") {
     if (targetApp === "__default__") {
       await new Promise((resolve, reject) => {
-        execFile("explorer.exe", [resolved], (err) => {
+        execFile("explorer.exe", [resolved], { windowsHide: true }, (err) => {
           if (err && err.code === "ENOENT") reject(err);
           else resolve();
         });
@@ -29248,6 +29253,7 @@ async function openExternalFile(rawPath, appId) {
         execFile(
           "rundll32.exe",
           ["shell32.dll,OpenAs_RunDLL", resolved],
+          { windowsHide: true },
           (err) => err ? reject(err) : resolve()
         );
       });
@@ -29256,7 +29262,7 @@ async function openExternalFile(rawPath, appId) {
         throw new Error(`\u627E\u4E0D\u5230\u6240\u9009\u8F6F\u4EF6: ${targetApp}`);
       }
       await new Promise((resolve, reject) => {
-        execFile(targetApp, [resolved], (err) => err ? reject(err) : resolve());
+        execFile(targetApp, [resolved], { windowsHide: true }, (err) => err ? reject(err) : resolve());
       });
     }
     return path.basename(resolved);
@@ -29283,7 +29289,7 @@ async function revealInFileManager(rawPath) {
     });
   } else if (process.platform === "win32") {
     await new Promise((resolve, reject) => {
-      execFile("explorer.exe", [`/select,${resolved}`], (err) => {
+      execFile("explorer.exe", [`/select,${resolved}`], { windowsHide: true }, (err) => {
         if (err && err.code === "ENOENT") reject(err);
         else resolve();
       });
@@ -29299,8 +29305,8 @@ async function revealInFileManager(rawPath) {
 async function getFileStat(rawPath) {
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
-  if (!SUPPORTED_EXTS.has(ext)) {
-    throw new Error("\u4EC5\u652F\u6301\u76D1\u542C .pdf / .docx / .pptx \u6587\u4EF6");
+  if (!BROWSABLE_EXTS.has(ext)) {
+    throw new Error("\u4EC5\u652F\u6301\u76D1\u542C .pdf / .docx / .pptx / .doc / .ppt \u6587\u4EF6");
   }
   const st = await fs.stat(resolved);
   if (!st.isFile()) {
@@ -29328,6 +29334,284 @@ async function saveAnnotationSnapshot(dataDir2, pngDataUrl) {
   const outPath = path.join(snapDir, fileName);
   await fs.writeFile(outPath, buf);
   return { path: outPath };
+}
+function getLibreOfficeInstallHint() {
+  if (process.platform === "darwin") return "brew install --cask libreoffice";
+  if (process.platform === "win32") {
+    return "winget install --id TheDocumentFoundation.LibreOffice -e --accept-package-agreements --accept-source-agreements";
+  }
+  return "sudo apt install -y libreoffice";
+}
+function findCommandOnPath(cmd) {
+  const finder = process.platform === "win32" ? "where" : "which";
+  return new Promise((resolve) => {
+    execFile(finder, [cmd], { timeout: 3e3, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve(null);
+        return;
+      }
+      const firstLine = stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      resolve(firstLine || null);
+    });
+  });
+}
+var libreOfficeQueue = Promise.resolve();
+function runSerializedLibreOffice(task) {
+  const next = libreOfficeQueue.then(task, task);
+  libreOfficeQueue = next.catch(() => {
+  });
+  return next;
+}
+async function moveFileSafe(src, dst) {
+  await fs.rm(dst, { force: true }).catch(() => {
+  });
+  try {
+    await fs.rename(src, dst);
+  } catch {
+    await fs.copyFile(src, dst);
+    await fs.rm(src, { force: true }).catch(() => {
+    });
+  }
+}
+async function detectLibreOffice() {
+  const candidates = [];
+  if (process.platform === "darwin") {
+    candidates.push(
+      "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+      path.join(os.homedir(), "Applications", "LibreOffice.app", "Contents", "MacOS", "soffice"),
+      "/opt/homebrew/bin/soffice",
+      "/usr/local/bin/soffice"
+    );
+  } else if (process.platform === "win32") {
+    const pf = process.env.ProgramFiles || "C:\\Program Files";
+    const pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const scoopRoot = path.join(os.homedir(), "scoop", "apps", "libreoffice", "current", "LibreOffice", "program");
+    for (const dir of [
+      path.join(pf, "LibreOffice", "program"),
+      path.join(pf86, "LibreOffice", "program"),
+      path.join(localApp, "Programs", "LibreOffice", "program"),
+      scoopRoot
+    ]) {
+      candidates.push(path.join(dir, "soffice.com"), path.join(dir, "soffice.exe"));
+    }
+  } else {
+    candidates.push("/usr/bin/soffice", "/usr/bin/libreoffice", "/usr/local/bin/soffice");
+  }
+  for (const c of candidates) {
+    if (await exists(c)) {
+      return {
+        installed: true,
+        path: c,
+        platform: process.platform,
+        installHint: getLibreOfficeInstallHint(),
+        downloadUrl: LIBREOFFICE_DOWNLOAD_URL
+      };
+    }
+  }
+  const onPath = process.platform === "win32" ? await findCommandOnPath("soffice.com") || await findCommandOnPath("soffice.exe") : await findCommandOnPath("soffice") || await findCommandOnPath("libreoffice");
+  if (onPath && await exists(onPath)) {
+    return {
+      installed: true,
+      path: onPath,
+      platform: process.platform,
+      installHint: getLibreOfficeInstallHint(),
+      downloadUrl: LIBREOFFICE_DOWNLOAD_URL
+    };
+  }
+  return {
+    installed: false,
+    platform: process.platform,
+    installHint: getLibreOfficeInstallHint(),
+    downloadUrl: LIBREOFFICE_DOWNLOAD_URL
+  };
+}
+async function convertWithLibreOffice(dataDir2, rawPath) {
+  const status = await detectLibreOffice();
+  if (!status.installed || !status.path) {
+    return {
+      installed: false,
+      platform: status.platform,
+      installHint: status.installHint,
+      downloadUrl: status.downloadUrl
+    };
+  }
+  const resolved = expandPath(rawPath);
+  const ext = path.extname(resolved).toLowerCase();
+  if (!LIBREOFFICE_CONVERTIBLE_EXTS.has(ext)) {
+    throw new Error(`\u8BE5\u6587\u4EF6\u7C7B\u578B (${ext}) \u65E0\u9700\u6216\u4E0D\u652F\u6301 LibreOffice \u8F6C\u6362`);
+  }
+  const st = await fs.stat(resolved);
+  if (!st.isFile()) {
+    throw new Error(`\u76EE\u6807\u4E0D\u662F\u6587\u4EF6: ${resolved}`);
+  }
+  const cacheDir = path.join(dataDir2, "lo_cache");
+  const profileDir = path.join(dataDir2, "lo_profile");
+  await fs.mkdir(cacheDir, { recursive: true });
+  await fs.mkdir(profileDir, { recursive: true });
+  const hash = crypto.createHash("sha256").update(`lo_v3|${resolved}|${st.size}|${Math.floor(st.mtimeMs)}`).digest("hex").slice(0, 16);
+  const cachedPdfPath = path.join(cacheDir, `${hash}.pdf`);
+  if (await exists(cachedPdfPath)) {
+    const cst = await fs.stat(cachedPdfPath);
+    if (cst.size > 0) {
+      return {
+        installed: true,
+        pdfPath: cachedPdfPath,
+        cached: true,
+        size: cst.size,
+        platform: status.platform,
+        installHint: status.installHint,
+        downloadUrl: status.downloadUrl
+      };
+    }
+  }
+  const loEnv = { ...process.env };
+  if (process.platform === "darwin") {
+    const fcDir = path.join(dataDir2, "lo_fontconfig");
+    const fcCacheDir = path.join(fcDir, "cache");
+    const fcConfPath = path.join(fcDir, "fonts.conf");
+    await fs.mkdir(fcCacheDir, { recursive: true });
+    const loBundledFonts = path.resolve(path.dirname(status.path), "..", "Resources", "fonts", "truetype");
+    const userFonts = path.join(os.homedir(), "Library", "Fonts");
+    const escXml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const fontDirs = [
+      "/System/Library/Fonts",
+      "/System/Library/Fonts/Supplemental",
+      "/Library/Fonts",
+      userFonts,
+      loBundledFonts
+    ];
+    try {
+      const assetsBase = "/System/Library/AssetsV2";
+      const assetDirs = await fs.readdir(assetsBase);
+      for (const name of assetDirs) {
+        if (/^com_apple_MobileAsset_Font/i.test(name)) {
+          fontDirs.push(path.join(assetsBase, name));
+        }
+      }
+    } catch {
+    }
+    const dirLines = fontDirs.map((d2) => `  <dir>${escXml(d2)}</dir>`).join("\n");
+    const fcXml = `<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+${dirLines}
+  <cachedir>${escXml(fcCacheDir)}</cachedir>
+  <alias>
+    <family>PingFang SC</family>
+    <prefer><family>PingFang SC</family><family>Hiragino Sans GB</family><family>STHeiti</family></prefer>
+  </alias>
+  <alias>
+    <family>Microsoft YaHei</family>
+    <prefer><family>PingFang SC</family><family>Hiragino Sans GB</family><family>STHeiti</family></prefer>
+  </alias>
+  <alias>
+    <family>SimHei</family>
+    <prefer><family>STHeiti</family><family>PingFang SC</family><family>Hiragino Sans GB</family></prefer>
+  </alias>
+  <alias>
+    <family>SimSun</family>
+    <prefer><family>Songti SC</family><family>STSong</family><family>PingFang SC</family></prefer>
+  </alias>
+  <alias>
+    <family>sans-serif</family>
+    <prefer><family>PingFang SC</family><family>Hiragino Sans GB</family><family>STHeiti</family></prefer>
+  </alias>
+</fontconfig>
+`;
+    await fs.writeFile(fcConfPath, fcXml, "utf8");
+    loEnv.FONTCONFIG_FILE = fcConfPath;
+    if (!loEnv.LANG || loEnv.LANG === "C" || loEnv.LANG === "C.UTF-8") {
+      loEnv.LANG = "zh_CN.UTF-8";
+    }
+  }
+  return runSerializedLibreOffice(async () => {
+    if (await exists(cachedPdfPath)) {
+      const cst = await fs.stat(cachedPdfPath);
+      if (cst.size > 0) {
+        return {
+          installed: true,
+          pdfPath: cachedPdfPath,
+          cached: true,
+          size: cst.size,
+          platform: status.platform,
+          installHint: status.installHint,
+          downloadUrl: status.downloadUrl
+        };
+      }
+    }
+    const workDir = path.join(cacheDir, `tmp_${hash}_${Date.now()}`);
+    await fs.mkdir(workDir, { recursive: true });
+    try {
+      const profileUri = pathToFileURL(profileDir).href;
+      await new Promise((resolve, reject) => {
+        execFile(
+          status.path,
+          [
+            "--headless",
+            "--nologo",
+            "--nofirststartwizard",
+            `-env:UserInstallation=${profileUri}`,
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            workDir,
+            resolved
+          ],
+          { timeout: 9e4, env: loEnv, windowsHide: true },
+          (err, _stdout, stderr) => {
+            if (err) {
+              reject(new Error(`LibreOffice \u8F6C\u6362\u5931\u8D25: ${stderr?.trim() || err.message}`));
+            } else {
+              resolve();
+            }
+          }
+        );
+      });
+      const outFiles = await fs.readdir(workDir);
+      const pdfName = outFiles.find((f2) => f2.toLowerCase().endsWith(".pdf"));
+      if (!pdfName) {
+        throw new Error("LibreOffice \u8F6C\u6362\u5B8C\u6210\u4F46\u672A\u751F\u6210 PDF \u6587\u4EF6");
+      }
+      const generatedPdf = path.join(workDir, pdfName);
+      await moveFileSafe(generatedPdf, cachedPdfPath);
+      const pst = await fs.stat(cachedPdfPath);
+      return {
+        installed: true,
+        pdfPath: cachedPdfPath,
+        cached: false,
+        size: pst.size,
+        platform: status.platform,
+        installHint: status.installHint,
+        downloadUrl: status.downloadUrl
+      };
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true }).catch(() => {
+      });
+    }
+  });
+}
+async function openSafeExternalUrl(url2) {
+  const allowed = url2.startsWith("https://www.libreoffice.org/");
+  if (!allowed) {
+    throw new Error("\u4EC5\u5141\u8BB8\u6253\u5F00 LibreOffice \u5B98\u65B9\u4E0B\u8F7D\u94FE\u63A5");
+  }
+  if (process.platform === "darwin") {
+    await new Promise((resolve, reject) => {
+      execFile("open", [url2], (err) => err ? reject(err) : resolve());
+    });
+  } else if (process.platform === "win32") {
+    await new Promise((resolve, reject) => {
+      execFile("explorer.exe", [url2], { windowsHide: true }, (err) => {
+        if (err && err.code === "ENOENT") reject(err);
+        else resolve();
+      });
+    });
+  } else {
+    await new Promise((resolve, reject) => {
+      execFile("xdg-open", [url2], (err) => err ? reject(err) : resolve());
+    });
+  }
 }
 
 // src/server.ts
@@ -29397,13 +29681,13 @@ async function handlePreviewDocument(rawPath, locationLabel = "\u4FA7\u8FB9\u680
       };
     }
     const ext = path2.extname(resolved).toLowerCase();
-    if (!SUPPORTED_EXTS.has(ext)) {
+    if (!BROWSABLE_EXTS.has(ext)) {
       const listing2 = await listDirectory(path2.dirname(resolved));
       return {
         content: [
           {
             type: "text",
-            text: `\u6682\u4E0D\u652F\u6301\u76F4\u63A5\u9884\u89C8 ${ext || "\u8BE5\u7C7B\u578B"} \u6587\u4EF6\uFF08\u76EE\u524D\u652F\u6301 .pdf\u3001.docx \u548C .pptx\uFF09\uFF1A${resolved}`
+            text: `\u6682\u4E0D\u652F\u6301\u76F4\u63A5\u9884\u89C8 ${ext || "\u8BE5\u7C7B\u578B"} \u6587\u4EF6\uFF08\u76EE\u524D\u652F\u6301 .pdf\u3001.docx\u3001.pptx\u3001.doc \u548C .ppt\uFF09\uFF1A${resolved}`
           }
         ],
         structuredContent: {
@@ -29411,7 +29695,7 @@ async function handlePreviewDocument(rawPath, locationLabel = "\u4FA7\u8FB9\u680
           ...listing2,
           recentFiles,
           quickDirs,
-          error: `\u6682\u4E0D\u652F\u6301\u76F4\u63A5\u9884\u89C8 ${ext || "\u8BE5\u7C7B\u578B"} \u6587\u4EF6\uFF0C\u76EE\u524D\u652F\u6301 .pdf\u3001.docx \u548C .pptx\u3002`
+          error: `\u6682\u4E0D\u652F\u6301\u76F4\u63A5\u9884\u89C8 ${ext || "\u8BE5\u7C7B\u578B"} \u6587\u4EF6\uFF0C\u76EE\u524D\u652F\u6301 .pdf\u3001.docx\u3001.pptx\u3001.doc \u548C .ppt\u3002`
         }
       };
     }
@@ -29746,6 +30030,86 @@ server.registerTool(
       return {
         content: [{ type: "text", text: `Saved snapshot: ${res.path}` }],
         structuredContent: res
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  }
+);
+server.registerTool(
+  "app_check_libreoffice",
+  {
+    description: "Check if LibreOffice is installed for optional high-fidelity rendering.",
+    inputSchema: {},
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async () => {
+    const status = await detectLibreOffice();
+    return {
+      content: [{ type: "text", text: status.installed ? `LibreOffice: ${status.path}` : "LibreOffice not installed" }],
+      structuredContent: status
+    };
+  }
+);
+server.registerTool(
+  "app_convert_with_libreoffice",
+  {
+    description: "Convert a local Office document (.docx/.doc/.pptx/.ppt) to a cached high-fidelity PDF via LibreOffice.",
+    inputSchema: {
+      path: external_exports.string().describe("Path to the local Office document")
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async ({ path: rawPath }) => {
+    try {
+      const res = await convertWithLibreOffice(dataDir, rawPath);
+      return {
+        content: [
+          {
+            type: "text",
+            text: res.installed ? `Converted to PDF: ${res.pdfPath}` : "LibreOffice not installed"
+          }
+        ],
+        structuredContent: res
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  }
+);
+server.registerTool(
+  "app_open_download_url",
+  {
+    description: "Open the official LibreOffice download page in the default browser.",
+    inputSchema: {
+      url: external_exports.string().describe("Official LibreOffice download URL")
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async ({ url: url2 }) => {
+    try {
+      await openSafeExternalUrl(url2);
+      return {
+        content: [{ type: "text", text: `Opened ${url2}` }],
+        structuredContent: { ok: true }
       };
     } catch (err) {
       return {

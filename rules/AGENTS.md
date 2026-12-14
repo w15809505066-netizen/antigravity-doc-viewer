@@ -27,3 +27,15 @@ When you receive a message starting with `[Doc Viewer 修改指令]`:
    - If a `框选区域截图` PNG path is included, inspect it with `read_file` first so you see the exact visual region.
    - Check whether an editable source file (`.docx`, `.pptx`, `.tex`, `.md`, `.html`) exists alongside the PDF; if editing the PDF directly is requested, apply the edit cleanly (e.g. via Python `pymupdf`/`fitz` or `pypdf`/`reportlab` if available) or inform the user clearly if no PDF editor library is installed.
 5. **Confirm concisely**: summarize what was modified and mention that the open Doc Viewer sidebar will auto-refresh automatically, along with the clickable `[filename](sidecar://doc-viewer/viewer/ui.html?file=...)` link.
+
+## Handling `[Doc Viewer 安装请求]` (LibreOffice High-Fidelity Mode)
+
+When you receive a message starting with `[Doc Viewer 安装请求]`:
+
+1. Check the user's OS and package manager (`brew` on macOS, `winget` on Windows, `apt`/`dnf` on Linux).
+2. Install LibreOffice using the official package manager:
+   - **macOS**: `brew install --cask libreoffice` (or official signed `.dmg` from The Document Foundation mirror if Homebrew fails).
+   - **Windows**: `winget install --id TheDocumentFoundation.LibreOffice -e --accept-package-agreements --accept-source-agreements` (or `choco install libreoffice-fresh -y` / `scoop install extras/libreoffice` if `winget` is unavailable).
+   - **Linux**: `sudo apt install -y libreoffice` (or `dnf install -y libreoffice`).
+   - If automated installation fails or requires manual elevation, provide the official download URL `https://www.libreoffice.org/download/download-libreoffice/`.
+3. Verify installation (`soffice --version` on macOS/Linux, or `"C:\Program Files\LibreOffice\program\soffice.com" --version` on Windows since `winget` does not add `soffice` to `PATH`), then tell the user LibreOffice is ready and include the clickable `[filename](sidecar://doc-viewer/viewer/ui.html?file=...)` link for their pending document so they can immediately click **✨ 高保真**.

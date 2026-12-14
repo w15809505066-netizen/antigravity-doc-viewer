@@ -155,7 +155,7 @@ async function run() {
     assert.equal(inlineTool._meta?.ui?.resourceUri, 'ui://doc-viewer/app.html');
     assert.equal(inlineTool._meta?.['com.google.antigravity/ui'], undefined, 'inline tool must not declare aux_pane');
 
-    for (const appToolName of ['app_read_file_chunk', 'app_list_dir', 'app_get_recent', 'app_open_external', 'app_list_open_apps', 'app_reveal_in_finder', 'app_file_stat', 'app_save_snapshot']) {
+    for (const appToolName of ['app_read_file_chunk', 'app_list_dir', 'app_get_recent', 'app_open_external', 'app_list_open_apps', 'app_reveal_in_finder', 'app_file_stat', 'app_save_snapshot', 'app_check_libreoffice', 'app_convert_with_libreoffice', 'app_open_download_url']) {
       const t = toolsRes.tools.find((x) => x.name === appToolName);
       assert.ok(t, `${appToolName} missing`);
       assert.deepEqual(t._meta?.ui?.visibility, ['app'], `${appToolName} must be app-only`);
@@ -234,19 +234,38 @@ async function run() {
     await fs.access(snapPath);
     console.log('✓ app_file_stat & app_save_snapshot verified');
 
+    const loRes = await client.callTool({ name: 'app_check_libreoffice', arguments: {} });
+    assert.equal(typeof loRes.structuredContent?.installed, 'boolean', 'app_check_libreoffice invalid');
+    assert.ok(typeof loRes.structuredContent?.downloadUrl === 'string' && loRes.structuredContent.downloadUrl.startsWith('https://www.libreoffice.org/'));
+    console.log(`✓ app_check_libreoffice verified (installed=${loRes.structuredContent.installed}, hint="${loRes.structuredContent.installHint}")`);
+
+    const convRes = await client.callTool({ name: 'app_convert_with_libreoffice', arguments: { path: docxPath } });
+    assert.equal(typeof convRes.structuredContent?.installed, 'boolean', 'app_convert_with_libreoffice invalid');
+    if (convRes.structuredContent.installed) {
+      assert.ok(typeof convRes.structuredContent.pdfPath === 'string' && convRes.structuredContent.pdfPath.endsWith('.pdf'));
+      await fs.access(convRes.structuredContent.pdfPath);
+      console.log('✓ app_convert_with_libreoffice converted DOCX to cached PDF');
+    } else {
+      console.log('✓ app_convert_with_libreoffice cleanly reported LibreOffice not installed (install prompt ready)');
+    }
+
     // Verify Windows & POSIX path extraction patterns (via regex parity)
     const sampleTranscript = [
       'file:///C:/Users/alice/Desktop/report.pdf',
       '"C:\\\\Users\\\\alice\\\\Documents\\\\plan.docx"',
       'C:/Work/slides.pptx',
+      'C:\\Legacy\\deck.ppt',
+      'D:\\Archive\\memo.doc',
       'sidecar://doc-viewer/viewer/ui.html?file=C%3A%5CUsers%5Calice%5Ctest.pdf',
       '/Users/bob/Desktop/notes.docx',
     ].join('\n');
-    const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
+    const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx|pptx|doc|ppt))/gi;
     const winMatches = [...sampleTranscript.matchAll(winRe)].map((m) => m[1].replace(/\\\\/g, '\\'));
     assert.ok(winMatches.includes('C:/Users/alice/Desktop/report.pdf'), 'Windows file:/// path missed');
     assert.ok(winMatches.includes('C:\\Users\\alice\\Documents\\plan.docx'), 'Windows JSON-escaped path missed');
     assert.ok(winMatches.includes('C:/Work/slides.pptx'), 'Windows PPTX forward-slash path missed');
+    assert.ok(winMatches.includes('C:\\Legacy\\deck.ppt'), 'Windows legacy PPT path missed');
+    assert.ok(winMatches.includes('D:\\Archive\\memo.doc'), 'Windows legacy DOC path missed');
     console.log('✓ Cross-platform Windows & POSIX path parsing verified');
 
     console.log('\nALL E2E TESTS PASSED!');

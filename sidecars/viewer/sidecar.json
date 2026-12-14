@@ -3,7 +3,7 @@
     "dist/server.mjs"
   ],
   "command": "node",
-  "description": "Cross-platform (macOS/Windows/Linux) PDF (.pdf), Word (.docx), and PowerPoint (.pptx) document previewer with region-box PPT layout editing, inline annotations, live auto-reload, auto Word pagination, mouse zoom, Open With app picker, and Reveal in Finder/Explorer (v1.8.0)",
+  "description": "Cross-platform (macOS/Windows/Linux) PDF, Word, and PPT previewer with optional LibreOffice high-fidelity mode (macOS PingFang/CJK & Windows soffice.com + vector PDF glyph fix) & guided installer, region-box PPT layout editing, inline annotations, live auto-reload, mouse zoom, Open With app picker, and Reveal in Finder/Explorer (v1.9.0)",
   "display_name": "文档预览",
   "has_web_ui": true,
   "restart_policy": "always",

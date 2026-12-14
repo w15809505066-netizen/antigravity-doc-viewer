@@ -2,7 +2,7 @@
   "name": "doc-viewer",
   "displayName": "文档预览 (PDF / Word / PPT)",
   "description": "在 Antigravity 对话区与侧边栏直接预览本地 PDF (.pdf)、Word (.docx) 与 PowerPoint (.pptx) 文档，支持鼠标缩放、自动分页、侧边栏直接标注修改与自动刷新。",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/w15809505066-netizen/antigravity-doc-viewer",
   "suggestedPrompts": [

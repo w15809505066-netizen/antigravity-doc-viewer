@@ -1,13 +1,18 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const DEFAULT_CHUNK_SIZE = 1536 * 1024;
 export const MAX_CHUNK_SIZE = 3 * 1024 * 1024;
 export const SUPPORTED_EXTS = new Set(['.pdf', '.docx', '.pptx']);
+export const LEGACY_OFFICE_EXTS = new Set(['.doc', '.ppt']);
+export const BROWSABLE_EXTS = new Set(['.pdf', '.docx', '.pptx', '.doc', '.ppt']);
 const OPEN_ALLOWED_EXTS = new Set(['.pdf', '.docx', '.doc', '.pptx', '.ppt']);
+const LIBREOFFICE_CONVERTIBLE_EXTS = new Set(['.docx', '.doc', '.pptx', '.ppt']);
+export const LIBREOFFICE_DOWNLOAD_URL = 'https://www.libreoffice.org/download/download-libreoffice/';
 
 export interface RecentFile {
   path: string;
@@ -159,7 +164,7 @@ export async function listDirectory(dirPath: string) {
       folders.push({ name: d.name, path: full, isDir: true });
     } else if (d.isFile()) {
       const ext = path.extname(d.name).toLowerCase();
-      if (SUPPORTED_EXTS.has(ext)) {
+      if (BROWSABLE_EXTS.has(ext)) {
         try {
           const fst = await fs.stat(full);
           files.push({
@@ -197,8 +202,8 @@ export async function readFileChunk(
 ) {
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
-  if (!SUPPORTED_EXTS.has(ext)) {
-    throw new Error(`不支持的文件格式: ${ext}（仅支持 .pdf / .docx / .pptx）`);
+  if (!BROWSABLE_EXTS.has(ext)) {
+    throw new Error(`不支持的文件格式: ${ext}（支持 .pdf / .docx / .pptx / .doc / .ppt）`);
   }
 
   const st = await fs.stat(resolved);
@@ -400,6 +405,7 @@ export async function listOpenWithApps(rawPath: string): Promise<OpenWithApp[]> 
               paths: [
                 path.join(pf, 'LibreOffice', 'program', 'simpress.exe'),
                 path.join(pf86, 'LibreOffice', 'program', 'simpress.exe'),
+                path.join(localApp, 'Programs', 'LibreOffice', 'program', 'simpress.exe'),
               ],
             },
             {
@@ -435,6 +441,7 @@ export async function listOpenWithApps(rawPath: string): Promise<OpenWithApp[]> 
               paths: [
                 path.join(pf, 'LibreOffice', 'program', 'swriter.exe'),
                 path.join(pf86, 'LibreOffice', 'program', 'swriter.exe'),
+                path.join(localApp, 'Programs', 'LibreOffice', 'program', 'swriter.exe'),
               ],
             },
             {
@@ -529,7 +536,7 @@ export async function openExternalFile(rawPath: string, appId?: string): Promise
   if (process.platform === 'win32') {
     if (targetApp === '__default__') {
       await new Promise<void>((resolve, reject) => {
-        execFile('explorer.exe', [resolved], (err) => {
+        execFile('explorer.exe', [resolved], { windowsHide: true }, (err) => {
           // explorer.exe may exit with code 1 even on success on Windows
           if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') reject(err);
           else resolve();
@@ -537,7 +544,7 @@ export async function openExternalFile(rawPath: string, appId?: string): Promise
       });
     } else if (targetApp === '__win_openwith__') {
       await new Promise<void>((resolve, reject) => {
-        execFile('rundll32.exe', ['shell32.dll,OpenAs_RunDLL', resolved], (err) =>
+        execFile('rundll32.exe', ['shell32.dll,OpenAs_RunDLL', resolved], { windowsHide: true }, (err) =>
           err ? reject(err) : resolve(),
         );
       });
@@ -546,7 +553,7 @@ export async function openExternalFile(rawPath: string, appId?: string): Promise
         throw new Error(`找不到所选软件: ${targetApp}`);
       }
       await new Promise<void>((resolve, reject) => {
-        execFile(targetApp, [resolved], (err) => (err ? reject(err) : resolve()));
+        execFile(targetApp, [resolved], { windowsHide: true }, (err) => (err ? reject(err) : resolve()));
       });
     }
     return path.basename(resolved);
@@ -576,7 +583,7 @@ export async function revealInFileManager(rawPath: string): Promise<string> {
     });
   } else if (process.platform === 'win32') {
     await new Promise<void>((resolve, reject) => {
-      execFile('explorer.exe', [`/select,${resolved}`], (err) => {
+      execFile('explorer.exe', [`/select,${resolved}`], { windowsHide: true }, (err) => {
         if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') reject(err);
         else resolve();
       });
@@ -597,8 +604,8 @@ export async function getFileStat(rawPath: string): Promise<{
 }> {
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
-  if (!SUPPORTED_EXTS.has(ext)) {
-    throw new Error('仅支持监听 .pdf / .docx / .pptx 文件');
+  if (!BROWSABLE_EXTS.has(ext)) {
+    throw new Error('仅支持监听 .pdf / .docx / .pptx / .doc / .ppt 文件');
   }
   const st = await fs.stat(resolved);
   if (!st.isFile()) {
@@ -632,6 +639,334 @@ export async function saveAnnotationSnapshot(
   return { path: outPath };
 }
 
+export interface LibreOfficeStatus {
+  installed: boolean;
+  path?: string;
+  platform: NodeJS.Platform;
+  installHint: string;
+  downloadUrl: string;
+}
+
+function getLibreOfficeInstallHint(): string {
+  if (process.platform === 'darwin') return 'brew install --cask libreoffice';
+  if (process.platform === 'win32') {
+    return 'winget install --id TheDocumentFoundation.LibreOffice -e --accept-package-agreements --accept-source-agreements';
+  }
+  return 'sudo apt install -y libreoffice';
+}
+
+function findCommandOnPath(cmd: string): Promise<string | null> {
+  const finder = process.platform === 'win32' ? 'where' : 'which';
+  return new Promise((resolve) => {
+    execFile(finder, [cmd], { timeout: 3000, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve(null);
+        return;
+      }
+      const firstLine = stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      resolve(firstLine || null);
+    });
+  });
+}
+
+// Serialize LibreOffice headless invocations so concurrent requests never collide on lo_profile/.lock (especially on Windows)
+let libreOfficeQueue: Promise<unknown> = Promise.resolve();
+function runSerializedLibreOffice<T>(task: () => Promise<T>): Promise<T> {
+  const next = libreOfficeQueue.then(task, task);
+  libreOfficeQueue = next.catch(() => {});
+  return next;
+}
+
+async function moveFileSafe(src: string, dst: string): Promise<void> {
+  await fs.rm(dst, { force: true }).catch(() => {});
+  try {
+    await fs.rename(src, dst);
+  } catch {
+    await fs.copyFile(src, dst);
+    await fs.rm(src, { force: true }).catch(() => {});
+  }
+}
+
+export async function detectLibreOffice(): Promise<LibreOfficeStatus> {
+  const candidates: string[] = [];
+  if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/LibreOffice.app/Contents/MacOS/soffice',
+      path.join(os.homedir(), 'Applications', 'LibreOffice.app', 'Contents', 'MacOS', 'soffice'),
+      '/opt/homebrew/bin/soffice',
+      '/usr/local/bin/soffice',
+    );
+  } else if (process.platform === 'win32') {
+    const pf = process.env.ProgramFiles || 'C:\\Program Files';
+    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const scoopRoot = path.join(os.homedir(), 'scoop', 'apps', 'libreoffice', 'current', 'LibreOffice', 'program');
+    // Prefer soffice.com (console wrapper) over soffice.exe so headless conversion waits synchronously and flushes stderr
+    for (const dir of [
+      path.join(pf, 'LibreOffice', 'program'),
+      path.join(pf86, 'LibreOffice', 'program'),
+      path.join(localApp, 'Programs', 'LibreOffice', 'program'),
+      scoopRoot,
+    ]) {
+      candidates.push(path.join(dir, 'soffice.com'), path.join(dir, 'soffice.exe'));
+    }
+  } else {
+    candidates.push('/usr/bin/soffice', '/usr/bin/libreoffice', '/usr/local/bin/soffice');
+  }
+
+  for (const c of candidates) {
+    if (await exists(c)) {
+      return {
+        installed: true,
+        path: c,
+        platform: process.platform,
+        installHint: getLibreOfficeInstallHint(),
+        downloadUrl: LIBREOFFICE_DOWNLOAD_URL,
+      };
+    }
+  }
+
+  const onPath =
+    process.platform === 'win32'
+      ? (await findCommandOnPath('soffice.com')) || (await findCommandOnPath('soffice.exe'))
+      : (await findCommandOnPath('soffice')) || (await findCommandOnPath('libreoffice'));
+  if (onPath && (await exists(onPath))) {
+    return {
+      installed: true,
+      path: onPath,
+      platform: process.platform,
+      installHint: getLibreOfficeInstallHint(),
+      downloadUrl: LIBREOFFICE_DOWNLOAD_URL,
+    };
+  }
+
+  return {
+    installed: false,
+    platform: process.platform,
+    installHint: getLibreOfficeInstallHint(),
+    downloadUrl: LIBREOFFICE_DOWNLOAD_URL,
+  };
+}
+
+export async function convertWithLibreOffice(
+  dataDir: string,
+  rawPath: string,
+): Promise<{
+  installed: boolean;
+  pdfPath?: string;
+  cached?: boolean;
+  size?: number;
+  platform: NodeJS.Platform;
+  installHint: string;
+  downloadUrl: string;
+}> {
+  const status = await detectLibreOffice();
+  if (!status.installed || !status.path) {
+    return {
+      installed: false,
+      platform: status.platform,
+      installHint: status.installHint,
+      downloadUrl: status.downloadUrl,
+    };
+  }
+
+  const resolved = expandPath(rawPath);
+  const ext = path.extname(resolved).toLowerCase();
+  if (!LIBREOFFICE_CONVERTIBLE_EXTS.has(ext)) {
+    throw new Error(`该文件类型 (${ext}) 无需或不支持 LibreOffice 转换`);
+  }
+  const st = await fs.stat(resolved);
+  if (!st.isFile()) {
+    throw new Error(`目标不是文件: ${resolved}`);
+  }
+
+  const cacheDir = path.join(dataDir, 'lo_cache');
+  const profileDir = path.join(dataDir, 'lo_profile');
+  await fs.mkdir(cacheDir, { recursive: true });
+  await fs.mkdir(profileDir, { recursive: true });
+
+  const hash = crypto
+    .createHash('sha256')
+    .update(`lo_v3|${resolved}|${st.size}|${Math.floor(st.mtimeMs)}`)
+    .digest('hex')
+    .slice(0, 16);
+  const cachedPdfPath = path.join(cacheDir, `${hash}.pdf`);
+
+  if (await exists(cachedPdfPath)) {
+    const cst = await fs.stat(cachedPdfPath);
+    if (cst.size > 0) {
+      return {
+        installed: true,
+        pdfPath: cachedPdfPath,
+        cached: true,
+        size: cst.size,
+        platform: status.platform,
+        installHint: status.installHint,
+        downloadUrl: status.downloadUrl,
+      };
+    }
+  }
+
+  // Build exec environment (on macOS, ensure LibreOffice headless Fontconfig sees all macOS CJK & MobileAsset fonts!)
+  const loEnv: NodeJS.ProcessEnv = { ...process.env };
+  if (process.platform === 'darwin') {
+    const fcDir = path.join(dataDir, 'lo_fontconfig');
+    const fcCacheDir = path.join(fcDir, 'cache');
+    const fcConfPath = path.join(fcDir, 'fonts.conf');
+    await fs.mkdir(fcCacheDir, { recursive: true });
+    const loBundledFonts = path.resolve(path.dirname(status.path), '..', 'Resources', 'fonts', 'truetype');
+    const userFonts = path.join(os.homedir(), 'Library', 'Fonts');
+    const escXml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    // Dynamically discover all macOS MobileAsset font directories (Font7 on Sonoma/Sequoia, Font8 on Tahoe, etc.)
+    const fontDirs: string[] = [
+      '/System/Library/Fonts',
+      '/System/Library/Fonts/Supplemental',
+      '/Library/Fonts',
+      userFonts,
+      loBundledFonts,
+    ];
+    try {
+      const assetsBase = '/System/Library/AssetsV2';
+      const assetDirs = await fs.readdir(assetsBase);
+      for (const name of assetDirs) {
+        if (/^com_apple_MobileAsset_Font/i.test(name)) {
+          fontDirs.push(path.join(assetsBase, name));
+        }
+      }
+    } catch {
+      // ignore if AssetsV2 unavailable
+    }
+
+    const dirLines = fontDirs.map((d) => `  <dir>${escXml(d)}</dir>`).join('\n');
+    const fcXml = `<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+${dirLines}
+  <cachedir>${escXml(fcCacheDir)}</cachedir>
+  <alias>
+    <family>PingFang SC</family>
+    <prefer><family>PingFang SC</family><family>Hiragino Sans GB</family><family>STHeiti</family></prefer>
+  </alias>
+  <alias>
+    <family>Microsoft YaHei</family>
+    <prefer><family>PingFang SC</family><family>Hiragino Sans GB</family><family>STHeiti</family></prefer>
+  </alias>
+  <alias>
+    <family>SimHei</family>
+    <prefer><family>STHeiti</family><family>PingFang SC</family><family>Hiragino Sans GB</family></prefer>
+  </alias>
+  <alias>
+    <family>SimSun</family>
+    <prefer><family>Songti SC</family><family>STSong</family><family>PingFang SC</family></prefer>
+  </alias>
+  <alias>
+    <family>sans-serif</family>
+    <prefer><family>PingFang SC</family><family>Hiragino Sans GB</family><family>STHeiti</family></prefer>
+  </alias>
+</fontconfig>
+`;
+    await fs.writeFile(fcConfPath, fcXml, 'utf8');
+    loEnv.FONTCONFIG_FILE = fcConfPath;
+    if (!loEnv.LANG || loEnv.LANG === 'C' || loEnv.LANG === 'C.UTF-8') {
+      loEnv.LANG = 'zh_CN.UTF-8';
+    }
+  }
+
+  return runSerializedLibreOffice(async () => {
+    // Re-check cache inside queue in case a parallel call just finished converting the same file
+    if (await exists(cachedPdfPath)) {
+      const cst = await fs.stat(cachedPdfPath);
+      if (cst.size > 0) {
+        return {
+          installed: true,
+          pdfPath: cachedPdfPath,
+          cached: true,
+          size: cst.size,
+          platform: status.platform,
+          installHint: status.installHint,
+          downloadUrl: status.downloadUrl,
+        };
+      }
+    }
+
+    const workDir = path.join(cacheDir, `tmp_${hash}_${Date.now()}`);
+    await fs.mkdir(workDir, { recursive: true });
+    try {
+      const profileUri = pathToFileURL(profileDir).href;
+      await new Promise<void>((resolve, reject) => {
+        execFile(
+          status.path!,
+          [
+            '--headless',
+            '--nologo',
+            '--nofirststartwizard',
+            `-env:UserInstallation=${profileUri}`,
+            '--convert-to',
+            'pdf',
+            '--outdir',
+            workDir,
+            resolved,
+          ],
+          { timeout: 90000, env: loEnv, windowsHide: true },
+          (err, _stdout, stderr) => {
+            if (err) {
+              reject(new Error(`LibreOffice 转换失败: ${stderr?.trim() || err.message}`));
+            } else {
+              resolve();
+            }
+          },
+        );
+      });
+
+      const outFiles = await fs.readdir(workDir);
+      const pdfName = outFiles.find((f) => f.toLowerCase().endsWith('.pdf'));
+      if (!pdfName) {
+        throw new Error('LibreOffice 转换完成但未生成 PDF 文件');
+      }
+      const generatedPdf = path.join(workDir, pdfName);
+      await moveFileSafe(generatedPdf, cachedPdfPath);
+      const pst = await fs.stat(cachedPdfPath);
+
+      return {
+        installed: true,
+        pdfPath: cachedPdfPath,
+        cached: false,
+        size: pst.size,
+        platform: status.platform,
+        installHint: status.installHint,
+        downloadUrl: status.downloadUrl,
+      };
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+}
+
+export async function openSafeExternalUrl(url: string): Promise<void> {
+  const allowed = url.startsWith('https://www.libreoffice.org/');
+  if (!allowed) {
+    throw new Error('仅允许打开 LibreOffice 官方下载链接');
+  }
+  if (process.platform === 'darwin') {
+    await new Promise<void>((resolve, reject) => {
+      execFile('open', [url], (err) => (err ? reject(err) : resolve()));
+    });
+  } else if (process.platform === 'win32') {
+    await new Promise<void>((resolve, reject) => {
+      execFile('explorer.exe', [url], { windowsHide: true }, (err) => {
+        if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') reject(err);
+        else resolve();
+      });
+    });
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      execFile('xdg-open', [url], (err) => (err ? reject(err) : resolve()));
+    });
+  }
+}
+
 export interface ConversationDoc {
   path: string;
   name: string;
@@ -657,7 +992,7 @@ async function scanDirForDocs(
         await scanDirForDocs(full, source, out, depth + 1);
       } else if (d.isFile()) {
         const ext = path.extname(d.name).toLowerCase();
-        if (SUPPORTED_EXTS.has(ext) && !out.has(full)) {
+        if (BROWSABLE_EXTS.has(ext) && !out.has(full)) {
           try {
             const st = await fs.stat(full);
             out.set(full, {
@@ -686,19 +1021,19 @@ export function extractDocPathsFromText(text: string): string[] {
   const candidates = new Set<string>();
 
   // 1. POSIX absolute paths & file:// URLs
-  const posixRe = /(?:file:\/\/)?(\/[^\s"'<>|\\\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
+  const posixRe = /(?:file:\/\/)?(\/[^\s"'<>|\\\r\n\)\]]+?\.(?:pdf|docx|pptx|doc|ppt))/gi;
   for (const m of text.matchAll(posixRe)) {
     if (m[1]) candidates.add(m[1]);
   }
 
   // 2. Windows drive paths (forward slash, single backslash, or JSON-escaped double backslash)
-  const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
+  const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx|pptx|doc|ppt))/gi;
   for (const m of text.matchAll(winRe)) {
     if (m[1]) candidates.add(m[1].replace(/\\\\/g, '\\'));
   }
 
   // 3. URL-encoded POSIX or Windows paths (%2F... or C%3A%5C... or C%3A%2F...)
-  const encRe = /((?:%2F|[A-Za-z]%3A(?:%5C|%2F))[^\s"'<>|\\&?#\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
+  const encRe = /((?:%2F|[A-Za-z]%3A(?:%5C|%2F))[^\s"'<>|\\&?#\r\n\)\]]+?\.(?:pdf|docx|pptx|doc|ppt))/gi;
   for (const m of text.matchAll(encRe)) {
     if (m[1]) candidates.add(m[1]);
   }
@@ -747,7 +1082,7 @@ export async function findConversationDocs(
         const isValidAbs = decoded.startsWith('/') || /^[A-Za-z]:[\\/]/.test(decoded);
         if (!isValidAbs || found.has(decoded)) continue;
         const ext = path.extname(decoded).toLowerCase();
-        if (!SUPPORTED_EXTS.has(ext)) continue;
+        if (!BROWSABLE_EXTS.has(ext)) continue;
         try {
           const st = await fs.stat(decoded);
           if (st.isFile()) {

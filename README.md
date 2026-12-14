@@ -12,6 +12,7 @@ A lightweight, offline-first **Google Antigravity 2.0** plugin (MCP App + Sideca
   - Built-in **PDF.js** (in-thread worker, zero external network requests, CJK system font support, HiDPI rendering, lazy page loading).
   - Built-in **docx-preview** with **automatic A4 pagination** (respects Word's `<w:lastRenderedPageBreak/>`, automatically paginates script/AI-generated `.docx` files and splits tall tables across pages while preserving `<thead>`, plus page navigation `1 / N`).
   - Built-in **offline PPTX renderer** (renders 16:9 / 4:3 slides in presentation order with theme colors, backgrounds, text styles, tables, embedded images, grouped shapes, and collapsible speaker notes).
+  - Optional **✨ High-Fidelity Mode (LibreOffice)**: one-click switch to LibreOffice headless PDF rendering with smart caching for complex SmartArt/charts/equations and legacy `.doc` / `.ppt` support. If LibreOffice is not installed, prompts the user with one-click AI-assisted installation or official download page.
   - Zero floating overlays on the document canvas (clean non-overlapping bottom status bar + page numbers placed cleanly below each page).
 - **Smooth Mouse Zoom & Pan / 丝滑鼠标缩放与拖拽平移**
   - `⌘ / Ctrl + Mouse Wheel` and macOS trackpad pinch-to-zoom (cursor-anchored, 60fps CSS preview + crisp HiDPI re-render).
@@ -33,7 +34,7 @@ A lightweight, offline-first **Google Antigravity 2.0** plugin (MCP App + Sideca
   - Automatic light/dark theme luminance detection for crisp readability across all Antigravity themes.
   - Chunked file streaming for large PDFs, recent files history, one-click **Reveal in Finder / Explorer (📍 所在位置)**, **Open With App Picker (在其他应用中打开 ▾)** supporting installed apps + OS picker dialogs, and one-click "发给 AI" (Send to AI).
 - **Cross-Platform / 跨平台支持**
-  - Fully adapted for **macOS**, **Windows**, and **Linux** (handles POSIX & Windows drive paths `C:\...` / `file:///C:/...` for `.pdf` / `.docx` / `.pptx`, OneDrive Desktop/Documents detection, `~$` temp lock file filtering, Finder & Explorer reveal, macOS App Picker & Windows native "Open With" dialog).
+  - Fully adapted for **macOS**, **Windows**, and **Linux** (handles POSIX & Windows drive paths `C:\...` / `file:///C:/...` for `.pdf` / `.docx` / `.pptx` / `.doc` / `.ppt`, OneDrive Desktop/Documents detection, `~$` temp lock file filtering, Finder & Explorer reveal, macOS App Picker & Windows native "Open With" dialog, plus Windows `soffice.com` silent headless LibreOffice detection/conversion and macOS MobileAsset CJK Fontconfig auto-discovery).
 
 ---
 
@@ -113,7 +114,8 @@ npm run install:local
 ├── ui/dist/index.html           # Single-file HTML viewer (PDF.js + docx-preview)
 ├── src/                         # TypeScript & CSS source code
 ├── scripts/                     # Build and E2E test scripts
-└── install.sh                   # Local installer script
+├── install.sh                   # Local installer script (macOS / Linux)
+└── install.ps1                  # Local installer script (Windows PowerShell)
 ```
 
 ## License

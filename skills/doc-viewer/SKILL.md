@@ -19,4 +19,4 @@ When referencing, opening, or editing local `.pdf`, `.docx`, or `.pptx` files in
    - When the user highlights text / clicks a paragraph or slide element in Word/PPT or draws a box on PDF in the sidebar and sends `[Doc Viewer 修改指令]`, directly modify the target file on disk (preserving original `.docx` / `.pptx` XML styles and formatting).
    - If a PDF region snapshot PNG path is provided, read it with `read_file` first to see the exact visual context.
    - Once saved on disk, the sidebar detects the updated `mtime` and auto-reloads the preview automatically.
-5. For legacy `.doc` / `.ppt` binary files, inform the user that `.docx` / `.pptx` is required for in-app rendering (or they can use 在其他应用中打开).
+5. For legacy `.doc` / `.ppt` binary files or complex Office layouts (SmartArt, charts, equations), the viewer automatically uses **✨ 高保真 (LibreOffice)** mode when LibreOffice is installed, or prompts the user with a one-click AI-assisted installation flow (`[Doc Viewer 安装请求]`).
