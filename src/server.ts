@@ -1,0 +1,388 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+  registerAppTool,
+  registerAppResource,
+  RESOURCE_MIME_TYPE,
+} from '@modelcontextprotocol/ext-apps/server';
+import {
+  DEFAULT_CHUNK_SIZE,
+  MAX_CHUNK_SIZE,
+  SUPPORTED_EXTS,
+  expandPath,
+  getQuickDirs,
+  listDirectory,
+  openExternalFile,
+  readFileChunk,
+  readRecentFiles,
+  recordRecentFile,
+} from './fs-helpers.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const APP_URI = 'ui://doc-viewer/app.html';
+
+function parseArgs(): { dataDir: string } {
+  let dataDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'doc-viewer', '.data');
+  for (const arg of process.argv.slice(2)) {
+    if (arg.startsWith('--data-dir=')) {
+      const v = arg.slice('--data-dir='.length).trim();
+      if (v) dataDir = v;
+    } else if (arg.startsWith('--data_dir=')) {
+      const v = arg.slice('--data_dir='.length).trim();
+      if (v) dataDir = v;
+    }
+  }
+  return { dataDir };
+}
+
+const { dataDir } = parseArgs();
+const recentJsonPath = path.join(dataDir, 'recent.json');
+
+async function loadAppHtml(): Promise<string> {
+  const htmlPath =
+    process.env.DOC_VIEWER_HTML ||
+    path.resolve(__dirname, '..', 'ui', 'dist', 'index.html');
+  return fs.readFile(htmlPath, 'utf8');
+}
+
+async function handlePreviewDocument(rawPath?: string, locationLabel = '侧边栏') {
+  const [recentFiles, quickDirs] = await Promise.all([
+    readRecentFiles(recentJsonPath),
+    getQuickDirs(),
+  ]);
+
+  const defaultDir = quickDirs[0]?.path || os.homedir();
+
+  if (!rawPath || !rawPath.trim()) {
+    const listing = await listDirectory(defaultDir);
+    return {
+      content: [
+        {
+          type: 'text' as const,
+          text: `已在${locationLabel}打开文档预览器（默认目录：${listing.cwd}）。支持直接拖拽、选择或浏览本地 PDF 和 Word (.docx) 文件，并支持鼠标滚轮 / 触控板捏合缩放与拖拽平移。`,
+        },
+      ],
+      structuredContent: {
+        mode: 'browser',
+        ...listing,
+        recentFiles,
+        quickDirs,
+      },
+    };
+  }
+
+  const resolved = expandPath(rawPath);
+  try {
+    const st = await fs.stat(resolved);
+    if (st.isDirectory()) {
+      const listing = await listDirectory(resolved);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: `已在${locationLabel}文档预览器中打开目录：${resolved}`,
+          },
+        ],
+        structuredContent: {
+          mode: 'browser',
+          ...listing,
+          recentFiles,
+          quickDirs,
+        },
+      };
+    }
+
+    const ext = path.extname(resolved).toLowerCase();
+    if (!SUPPORTED_EXTS.has(ext)) {
+      const listing = await listDirectory(path.dirname(resolved));
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: `暂不支持直接预览 ${ext || '该类型'} 文件（目前支持 .pdf 和 .docx）：${resolved}`,
+          },
+        ],
+        structuredContent: {
+          mode: 'browser',
+          ...listing,
+          recentFiles,
+          quickDirs,
+          error: `暂不支持直接预览 ${ext || '该类型'} 文件，目前支持 .pdf 和 .docx。`,
+        },
+      };
+    }
+
+    const listing = await listDirectory(path.dirname(resolved));
+    await recordRecentFile(dataDir, recentJsonPath, resolved);
+    const updatedRecent = await readRecentFiles(recentJsonPath);
+
+    return {
+      content: [
+        {
+          type: 'text' as const,
+          text: `已在${locationLabel}打开文档预览：${path.basename(resolved)} (${resolved})`,
+        },
+      ],
+      structuredContent: {
+        mode: 'file',
+        file: {
+          path: resolved,
+          name: path.basename(resolved),
+          ext: ext.slice(1),
+          size: st.size,
+          mtime: st.mtimeMs,
+        },
+        ...listing,
+        recentFiles: updatedRecent,
+        quickDirs,
+      },
+    };
+  } catch (err) {
+    const listing = await listDirectory(defaultDir);
+    const msg = `无法访问路径 ${resolved}: ${err instanceof Error ? err.message : String(err)}`;
+    return {
+      content: [{ type: 'text' as const, text: msg }],
+      structuredContent: {
+        mode: 'browser',
+        ...listing,
+        recentFiles,
+        quickDirs,
+        error: msg,
+      },
+    };
+  }
+}
+
+const server = new McpServer({
+  name: 'doc-viewer',
+  version: '1.1.0',
+});
+
+// 1. UI Resource
+registerAppResource(
+  server,
+  'Doc Viewer UI',
+  APP_URI,
+  {
+    description: 'Interactive PDF and Word (.docx) previewer with mouse zoom and pan',
+    mimeType: RESOURCE_MIME_TYPE,
+    _meta: {
+      ui: {
+        prefersBorder: false,
+      },
+    },
+  },
+  async () => {
+    const html = await loadAppHtml();
+    return {
+      contents: [
+        {
+          uri: APP_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: html,
+          _meta: {
+            ui: {
+              prefersBorder: false,
+            },
+          },
+        },
+      ],
+    };
+  },
+);
+
+// 2. Side pane + Global entrypoint tool
+registerAppTool(
+  server,
+  'preview_document',
+  {
+    title: '文档预览',
+    description:
+      'Open the interactive Doc Viewer in the Antigravity side pane to preview local PDF (.pdf) or Word (.docx) documents with mouse zoom & pan.',
+    inputSchema: {
+      path: z
+        .string()
+        .optional()
+        .describe(
+          'Optional path to a .pdf or .docx file to preview, or a folder to browse. Leave empty to open the file browser.',
+        ),
+    },
+    _meta: {
+      ui: {
+        resourceUri: APP_URI,
+      },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: '文档预览' },
+          { type: 'global', title: '文档预览' },
+        ],
+      },
+    },
+  },
+  async ({ path: rawPath }) => handlePreviewDocument(rawPath, '侧边栏'),
+);
+
+// 3. Inline conversation preview tool (renders directly inside the chat thread!)
+registerAppTool(
+  server,
+  'preview_document_inline',
+  {
+    title: '对话内预览文档',
+    description:
+      'Render the interactive PDF (.pdf) and Word (.docx) document viewer directly inline inside the conversation thread with mouse zoom & pan.',
+    inputSchema: {
+      path: z
+        .string()
+        .optional()
+        .describe(
+          'Optional path to a .pdf or .docx file to preview inline, or a folder to browse.',
+        ),
+    },
+    _meta: {
+      ui: {
+        resourceUri: APP_URI,
+      },
+    },
+  },
+  async ({ path: rawPath }) => handlePreviewDocument(rawPath, '对话区'),
+);
+
+// 4. App-only tool: chunked file reader
+server.registerTool(
+  'app_read_file_chunk',
+  {
+    description: 'Read a base64-encoded byte chunk from a local .pdf or .docx file.',
+    inputSchema: {
+      path: z.string().describe('Absolute or ~-prefixed path to a .pdf or .docx file'),
+      offset: z.number().int().min(0).optional().describe('Byte offset to start reading'),
+      length: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_CHUNK_SIZE)
+        .optional()
+        .describe('Number of bytes to read'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ path: rawPath, offset = 0, length = DEFAULT_CHUNK_SIZE }) => {
+    try {
+      const chunk = await readFileChunk(dataDir, recentJsonPath, rawPath, offset, length);
+      return {
+        content: [{ type: 'text', text: `Read ${chunk.length} bytes from ${chunk.name}` }],
+        structuredContent: chunk,
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  },
+);
+
+// 5. App-only tool: directory listing
+server.registerTool(
+  'app_list_dir',
+  {
+    description: 'List folders and .pdf / .docx files in a directory.',
+    inputSchema: {
+      dir: z.string().optional().describe('Directory path to list'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ dir }) => {
+    const quickDirs = await getQuickDirs();
+    const target = dir && dir.trim() ? dir : quickDirs[0]?.path || os.homedir();
+    const listing = await listDirectory(target);
+    return {
+      content: [{ type: 'text', text: `Listed ${listing.cwd}` }],
+      structuredContent: {
+        ...listing,
+        quickDirs,
+      },
+    };
+  },
+);
+
+// 6. App-only tool: recent files & quick directories
+server.registerTool(
+  'app_get_recent',
+  {
+    description: 'Get recently opened documents and quick directory shortcuts.',
+    inputSchema: {},
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async () => {
+    const [recentFiles, quickDirs] = await Promise.all([
+      readRecentFiles(recentJsonPath),
+      getQuickDirs(),
+    ]);
+    return {
+      content: [{ type: 'text', text: `${recentFiles.length} recent files` }],
+      structuredContent: {
+        recentFiles,
+        quickDirs,
+      },
+    };
+  },
+);
+
+// 7. App-only tool: open in macOS default app
+server.registerTool(
+  'app_open_external',
+  {
+    description: 'Open a local .pdf or .docx file with the OS default application.',
+    inputSchema: {
+      path: z.string().describe('Path to the file to open externally'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ path: rawPath }) => {
+    try {
+      const name = await openExternalFile(rawPath);
+      return {
+        content: [{ type: 'text', text: `已使用系统默认应用打开 ${name}` }],
+        structuredContent: { ok: true },
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  },
+);
+
+async function main() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+main().catch((err) => {
+  console.error('doc-viewer MCP server error:', err);
+  process.exit(1);
+});
