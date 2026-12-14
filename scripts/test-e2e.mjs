@@ -68,14 +68,69 @@ async function createSampleDocx(outPath) {
   await fs.writeFile(outPath, buf);
 }
 
+async function createSamplePptx(outPath) {
+  const zip = new JSZip();
+  zip.file(
+    '[Content_Types].xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+</Types>`,
+  );
+  zip.file(
+    '_rels/.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>`,
+  );
+  zip.file(
+    'ppt/presentation.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+  <p:sldSz cx="12192000" cy="6858000"/>
+</p:presentation>`,
+  );
+  zip.file(
+    'ppt/_rels/presentation.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>`,
+  );
+  zip.file(
+    'ppt/slides/slide1.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph type="ctrTitle"/></p:nvPr></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="914400" y="1200000"/><a:ext cx="10363200" cy="1200000"/></a:xfrm></p:spPr>
+        <p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="4000" b="1"/><a:t>Hello Antigravity PPTX</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`,
+  );
+  const buf = await zip.generateAsync({ type: 'nodebuffer' });
+  await fs.writeFile(outPath, buf);
+}
+
 async function run() {
   await fs.mkdir(fixturesDir, { recursive: true });
   await fs.rm(testDataDir, { recursive: true, force: true });
 
   const pdfPath = path.join(fixturesDir, 'sample.pdf');
   const docxPath = path.join(fixturesDir, 'sample.docx');
+  const pptxPath = path.join(fixturesDir, 'sample.pptx');
   await createSamplePdf(pdfPath);
   await createSampleDocx(docxPath);
+  await createSamplePptx(pptxPath);
 
   const transport = new StdioClientTransport({
     command: 'node',
@@ -100,7 +155,7 @@ async function run() {
     assert.equal(inlineTool._meta?.ui?.resourceUri, 'ui://doc-viewer/app.html');
     assert.equal(inlineTool._meta?.['com.google.antigravity/ui'], undefined, 'inline tool must not declare aux_pane');
 
-    for (const appToolName of ['app_read_file_chunk', 'app_list_dir', 'app_get_recent', 'app_open_external', 'app_list_open_apps', 'app_reveal_in_finder']) {
+    for (const appToolName of ['app_read_file_chunk', 'app_list_dir', 'app_get_recent', 'app_open_external', 'app_list_open_apps', 'app_reveal_in_finder', 'app_file_stat', 'app_save_snapshot']) {
       const t = toolsRes.tools.find((x) => x.name === appToolName);
       assert.ok(t, `${appToolName} missing`);
       assert.deepEqual(t._meta?.ui?.visibility, ['app'], `${appToolName} must be app-only`);
@@ -129,9 +184,13 @@ async function run() {
     const docxPreview = await client.callTool({ name: 'preview_document', arguments: { path: docxPath } });
     assert.equal(docxPreview.structuredContent?.mode, 'file');
     assert.equal(docxPreview.structuredContent?.file?.ext, 'docx');
-    console.log('✓ preview_document(pdf/docx) verified');
 
-    for (const filePath of [pdfPath, docxPath]) {
+    const pptxPreview = await client.callTool({ name: 'preview_document', arguments: { path: pptxPath } });
+    assert.equal(pptxPreview.structuredContent?.mode, 'file');
+    assert.equal(pptxPreview.structuredContent?.file?.ext, 'pptx');
+    console.log('✓ preview_document(pdf/docx/pptx) verified');
+
+    for (const filePath of [pdfPath, docxPath, pptxPath]) {
       const expected = await fs.readFile(filePath);
       const chunkRes = await client.callTool({
         name: 'app_read_file_chunk',
@@ -147,10 +206,10 @@ async function run() {
 
     const dirRes = await client.callTool({ name: 'app_list_dir', arguments: { dir: fixturesDir } });
     const names = (dirRes.structuredContent?.entries || []).map((e) => e.name);
-    assert.ok(names.includes('sample.pdf') && names.includes('sample.docx'));
+    assert.ok(names.includes('sample.pdf') && names.includes('sample.docx') && names.includes('sample.pptx'));
 
     const recentRes = await client.callTool({ name: 'app_get_recent', arguments: {} });
-    assert.ok((recentRes.structuredContent?.recentFiles || []).length >= 2);
+    assert.ok((recentRes.structuredContent?.recentFiles || []).length >= 3);
     console.log('✓ app_list_dir & app_get_recent verified');
 
     const appsPdfRes = await client.callTool({ name: 'app_list_open_apps', arguments: { path: pdfPath } });
@@ -159,21 +218,35 @@ async function run() {
     const appsDocxRes = await client.callTool({ name: 'app_list_open_apps', arguments: { path: docxPath } });
     const docxApps = appsDocxRes.structuredContent?.apps || [];
     assert.ok(docxApps.length >= 2 && docxApps[0].id === '__default__', 'app_list_open_apps(docx) invalid');
-    console.log(`✓ app_list_open_apps verified (PDF: ${pdfApps.length} apps, DOCX: ${docxApps.length} apps)`);
+    const appsPptxRes = await client.callTool({ name: 'app_list_open_apps', arguments: { path: pptxPath } });
+    const pptxApps = appsPptxRes.structuredContent?.apps || [];
+    assert.ok(pptxApps.length >= 2 && pptxApps[0].id === '__default__', 'app_list_open_apps(pptx) invalid');
+    console.log(`✓ app_list_open_apps verified (PDF: ${pdfApps.length}, DOCX: ${docxApps.length}, PPTX: ${pptxApps.length})`);
+
+    const statRes = await client.callTool({ name: 'app_file_stat', arguments: { path: docxPath } });
+    assert.ok(typeof statRes.structuredContent?.mtime === 'number' && statRes.structuredContent.size > 0, 'app_file_stat invalid');
+
+    // 1x1 transparent PNG
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const snapRes = await client.callTool({ name: 'app_save_snapshot', arguments: { pngDataUrl: tinyPng } });
+    const snapPath = snapRes.structuredContent?.path;
+    assert.ok(typeof snapPath === 'string' && snapPath.endsWith('.png'), 'app_save_snapshot invalid');
+    await fs.access(snapPath);
+    console.log('✓ app_file_stat & app_save_snapshot verified');
 
     // Verify Windows & POSIX path extraction patterns (via regex parity)
     const sampleTranscript = [
       'file:///C:/Users/alice/Desktop/report.pdf',
       '"C:\\\\Users\\\\alice\\\\Documents\\\\plan.docx"',
-      'C:/Work/slides.pdf',
+      'C:/Work/slides.pptx',
       'sidecar://doc-viewer/viewer/ui.html?file=C%3A%5CUsers%5Calice%5Ctest.pdf',
       '/Users/bob/Desktop/notes.docx',
     ].join('\n');
-    const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx))/gi;
+    const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
     const winMatches = [...sampleTranscript.matchAll(winRe)].map((m) => m[1].replace(/\\\\/g, '\\'));
     assert.ok(winMatches.includes('C:/Users/alice/Desktop/report.pdf'), 'Windows file:/// path missed');
     assert.ok(winMatches.includes('C:\\Users\\alice\\Documents\\plan.docx'), 'Windows JSON-escaped path missed');
-    assert.ok(winMatches.includes('C:/Work/slides.pdf'), 'Windows forward-slash path missed');
+    assert.ok(winMatches.includes('C:/Work/slides.pptx'), 'Windows PPTX forward-slash path missed');
     console.log('✓ Cross-platform Windows & POSIX path parsing verified');
 
     console.log('\nALL E2E TESTS PASSED!');

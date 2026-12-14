@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_CHUNK_SIZE,
   findConversationDocs,
+  getFileStat,
   getQuickDirs,
   listDirectory,
   listOpenWithApps,
@@ -12,6 +13,7 @@ import {
   readFileChunk,
   readRecentFiles,
   revealInFileManager,
+  saveAnnotationSnapshot,
 } from './fs-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -98,6 +100,14 @@ async function main() {
     const convId = data?.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || '';
     const files = await findConversationDocs(convId);
     return { conversationId: convId, files };
+  });
+
+  app.api('/api/app_file_stat', async (data: { path: string }) => {
+    return getFileStat(data.path);
+  });
+
+  app.api('/api/app_save_snapshot', async (data: { pngDataUrl: string }) => {
+    return saveAnnotationSnapshot(dataDir, data.pngDataUrl);
   });
 
   await app.run();

@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_CHUNK_SIZE = 1536 * 1024;
 export const MAX_CHUNK_SIZE = 3 * 1024 * 1024;
-export const SUPPORTED_EXTS = new Set(['.pdf', '.docx']);
+export const SUPPORTED_EXTS = new Set(['.pdf', '.docx', '.pptx']);
+const OPEN_ALLOWED_EXTS = new Set(['.pdf', '.docx', '.doc', '.pptx', '.ppt']);
 
 export interface RecentFile {
   path: string;
@@ -197,7 +198,7 @@ export async function readFileChunk(
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
   if (!SUPPORTED_EXTS.has(ext)) {
-    throw new Error(`不支持的文件格式: ${ext}（仅支持 .pdf / .docx）`);
+    throw new Error(`不支持的文件格式: ${ext}（仅支持 .pdf / .docx / .pptx）`);
   }
 
   const st = await fs.stat(resolved);
@@ -247,6 +248,7 @@ async function exists(p: string): Promise<boolean> {
 export async function listOpenWithApps(rawPath: string): Promise<OpenWithApp[]> {
   const ext = path.extname(normalizeInputPath(rawPath)).toLowerCase();
   const isPdf = ext === '.pdf';
+  const isPpt = ext === '.pptx' || ext === '.ppt';
   const apps: OpenWithApp[] = [
     { id: '__default__', name: '系统默认应用', icon: '⚡' },
   ];
@@ -273,15 +275,24 @@ export async function listOpenWithApps(rawPath: string): Promise<OpenWithApp[]> 
           { bundle: 'Skim.app', label: 'Skim', icon: '📖' },
           { bundle: 'Books.app', label: '图书 (Books)', icon: '📚' },
         ]
-      : [
-          { bundle: 'Microsoft Word.app', label: 'Microsoft Word', icon: '📘' },
-          { bundle: 'Pages.app', label: 'Pages 文稿', icon: '📄' },
-          { bundle: 'WPS Office.app', label: 'WPS Office', icon: '📝' },
-          { bundle: 'wpsoffice.app', label: 'WPS Office', icon: '📝' },
-          { bundle: 'LibreOffice.app', label: 'LibreOffice', icon: '📃' },
-          { bundle: 'ONLYOFFICE.app', label: 'ONLYOFFICE', icon: '📄' },
-          { bundle: 'TextEdit.app', label: '文本编辑 (TextEdit)', icon: '✏️' },
-        ];
+      : isPpt
+        ? [
+            { bundle: 'Keynote.app', label: 'Keynote 讲演', icon: '🎬' },
+            { bundle: 'Microsoft PowerPoint.app', label: 'Microsoft PowerPoint', icon: '📙' },
+            { bundle: 'WPS Office.app', label: 'WPS Office', icon: '📝' },
+            { bundle: 'wpsoffice.app', label: 'WPS Office', icon: '📝' },
+            { bundle: 'LibreOffice.app', label: 'LibreOffice', icon: '📃' },
+            { bundle: 'ONLYOFFICE.app', label: 'ONLYOFFICE', icon: '📄' },
+          ]
+        : [
+            { bundle: 'Microsoft Word.app', label: 'Microsoft Word', icon: '📘' },
+            { bundle: 'Pages.app', label: 'Pages 文稿', icon: '📄' },
+            { bundle: 'WPS Office.app', label: 'WPS Office', icon: '📝' },
+            { bundle: 'wpsoffice.app', label: 'WPS Office', icon: '📝' },
+            { bundle: 'LibreOffice.app', label: 'LibreOffice', icon: '📃' },
+            { bundle: 'ONLYOFFICE.app', label: 'ONLYOFFICE', icon: '📄' },
+            { bundle: 'TextEdit.app', label: '文本编辑 (TextEdit)', icon: '✏️' },
+          ];
 
     const seenLabels = new Set<string>();
     for (const c of candidates) {
@@ -365,32 +376,76 @@ export async function listOpenWithApps(rawPath: string): Promise<OpenWithApp[]> 
             ],
           },
         ]
-      : [
-          {
-            label: 'Microsoft Word',
-            icon: '📘',
-            paths: [
-              path.join(pf, 'Microsoft Office', 'root', 'Office16', 'WINWORD.EXE'),
-              path.join(pf86, 'Microsoft Office', 'root', 'Office16', 'WINWORD.EXE'),
-            ],
-          },
-          {
-            label: 'WPS Office',
-            icon: '📝',
-            paths: [
-              path.join(localApp, 'Kingsoft', 'WPS Office', 'ksolaunch.exe'),
-              path.join(pf86, 'Kingsoft', 'WPS Office', 'ksolaunch.exe'),
-            ],
-          },
-          {
-            label: 'LibreOffice Writer',
-            icon: '📃',
-            paths: [
-              path.join(pf, 'LibreOffice', 'program', 'swriter.exe'),
-              path.join(pf86, 'LibreOffice', 'program', 'swriter.exe'),
-            ],
-          },
-        ];
+      : isPpt
+        ? [
+            {
+              label: 'Microsoft PowerPoint',
+              icon: '📙',
+              paths: [
+                path.join(pf, 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'),
+                path.join(pf86, 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'),
+              ],
+            },
+            {
+              label: 'WPS Office',
+              icon: '📝',
+              paths: [
+                path.join(localApp, 'Kingsoft', 'WPS Office', 'ksolaunch.exe'),
+                path.join(pf86, 'Kingsoft', 'WPS Office', 'ksolaunch.exe'),
+              ],
+            },
+            {
+              label: 'LibreOffice Impress',
+              icon: '📃',
+              paths: [
+                path.join(pf, 'LibreOffice', 'program', 'simpress.exe'),
+                path.join(pf86, 'LibreOffice', 'program', 'simpress.exe'),
+              ],
+            },
+            {
+              label: 'ONLYOFFICE',
+              icon: '📄',
+              paths: [
+                path.join(pf, 'ONLYOFFICE', 'DesktopEditors', 'DesktopEditors.exe'),
+                path.join(pf86, 'ONLYOFFICE', 'DesktopEditors', 'DesktopEditors.exe'),
+              ],
+            },
+          ]
+        : [
+            {
+              label: 'Microsoft Word',
+              icon: '📘',
+              paths: [
+                path.join(pf, 'Microsoft Office', 'root', 'Office16', 'WINWORD.EXE'),
+                path.join(pf86, 'Microsoft Office', 'root', 'Office16', 'WINWORD.EXE'),
+                path.join(pf, 'Microsoft Office', 'Office15', 'WINWORD.EXE'),
+              ],
+            },
+            {
+              label: 'WPS Office',
+              icon: '📝',
+              paths: [
+                path.join(localApp, 'Kingsoft', 'WPS Office', 'ksolaunch.exe'),
+                path.join(pf86, 'Kingsoft', 'WPS Office', 'ksolaunch.exe'),
+              ],
+            },
+            {
+              label: 'LibreOffice Writer',
+              icon: '📃',
+              paths: [
+                path.join(pf, 'LibreOffice', 'program', 'swriter.exe'),
+                path.join(pf86, 'LibreOffice', 'program', 'swriter.exe'),
+              ],
+            },
+            {
+              label: 'ONLYOFFICE',
+              icon: '📄',
+              paths: [
+                path.join(pf, 'ONLYOFFICE', 'DesktopEditors', 'DesktopEditors.exe'),
+                path.join(pf86, 'ONLYOFFICE', 'DesktopEditors', 'DesktopEditors.exe'),
+              ],
+            },
+          ];
 
     for (const c of winCandidates) {
       for (const p of c.paths) {
@@ -428,8 +483,8 @@ export async function listOpenWithApps(rawPath: string): Promise<OpenWithApp[]> 
 export async function openExternalFile(rawPath: string, appId?: string): Promise<string> {
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
-  if (!SUPPORTED_EXTS.has(ext) && ext !== '.doc') {
-    throw new Error('仅允许打开 .pdf / .docx / .doc 文件');
+  if (!OPEN_ALLOWED_EXTS.has(ext)) {
+    throw new Error('仅允许打开 .pdf / .docx / .doc / .pptx / .ppt 文件');
   }
   await fs.access(resolved);
 
@@ -511,8 +566,8 @@ export async function revealInFileManager(rawPath: string): Promise<string> {
   const st = await fs.stat(resolved);
   if (st.isFile()) {
     const ext = path.extname(resolved).toLowerCase();
-    if (!SUPPORTED_EXTS.has(ext) && ext !== '.doc') {
-      throw new Error('仅允许定位 .pdf / .docx / .doc 文件');
+    if (!OPEN_ALLOWED_EXTS.has(ext)) {
+      throw new Error('仅允许定位 .pdf / .docx / .doc / .pptx / .ppt 文件');
     }
   }
   if (process.platform === 'darwin') {
@@ -533,6 +588,48 @@ export async function revealInFileManager(rawPath: string): Promise<string> {
     });
   }
   return resolved;
+}
+
+export async function getFileStat(rawPath: string): Promise<{
+  path: string;
+  size: number;
+  mtime: number;
+}> {
+  const resolved = expandPath(rawPath);
+  const ext = path.extname(resolved).toLowerCase();
+  if (!SUPPORTED_EXTS.has(ext)) {
+    throw new Error('仅支持监听 .pdf / .docx / .pptx 文件');
+  }
+  const st = await fs.stat(resolved);
+  if (!st.isFile()) {
+    throw new Error(`目标不是文件: ${resolved}`);
+  }
+  return {
+    path: resolved,
+    size: st.size,
+    mtime: st.mtimeMs,
+  };
+}
+
+export async function saveAnnotationSnapshot(
+  dataDir: string,
+  pngDataUrl: string,
+): Promise<{ path: string }> {
+  const prefix = 'data:image/png;base64,';
+  if (!pngDataUrl || !pngDataUrl.startsWith(prefix)) {
+    throw new Error('无效的 PNG 截图数据');
+  }
+  const b64 = pngDataUrl.slice(prefix.length);
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.byteLength === 0 || buf.byteLength > 8 * 1024 * 1024) {
+    throw new Error('截图大小超出限制');
+  }
+  const snapDir = path.join(dataDir, 'snapshots');
+  await fs.mkdir(snapDir, { recursive: true });
+  const fileName = `anno_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`;
+  const outPath = path.join(snapDir, fileName);
+  await fs.writeFile(outPath, buf);
+  return { path: outPath };
 }
 
 export interface ConversationDoc {
@@ -589,19 +686,19 @@ export function extractDocPathsFromText(text: string): string[] {
   const candidates = new Set<string>();
 
   // 1. POSIX absolute paths & file:// URLs
-  const posixRe = /(?:file:\/\/)?(\/[^\s"'<>|\\\r\n\)\]]+?\.(?:pdf|docx))/gi;
+  const posixRe = /(?:file:\/\/)?(\/[^\s"'<>|\\\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
   for (const m of text.matchAll(posixRe)) {
     if (m[1]) candidates.add(m[1]);
   }
 
   // 2. Windows drive paths (forward slash, single backslash, or JSON-escaped double backslash)
-  const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx))/gi;
+  const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
   for (const m of text.matchAll(winRe)) {
     if (m[1]) candidates.add(m[1].replace(/\\\\/g, '\\'));
   }
 
   // 3. URL-encoded POSIX or Windows paths (%2F... or C%3A%5C... or C%3A%2F...)
-  const encRe = /((?:%2F|[A-Za-z]%3A(?:%5C|%2F))[^\s"'<>|\\&?#\r\n\)\]]+?\.(?:pdf|docx))/gi;
+  const encRe = /((?:%2F|[A-Za-z]%3A(?:%5C|%2F))[^\s"'<>|\\&?#\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
   for (const m of text.matchAll(encRe)) {
     if (m[1]) candidates.add(m[1]);
   }

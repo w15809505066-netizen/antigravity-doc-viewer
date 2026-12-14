@@ -28799,7 +28799,8 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 var DEFAULT_CHUNK_SIZE = 1536 * 1024;
 var MAX_CHUNK_SIZE = 3 * 1024 * 1024;
-var SUPPORTED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx"]);
+var SUPPORTED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx", ".pptx"]);
+var OPEN_ALLOWED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx", ".doc", ".pptx", ".ppt"]);
 function normalizeInputPath(raw, platform = process.platform) {
   let trimmed = raw.trim();
   if (/^file:\/\//i.test(trimmed)) {
@@ -28935,7 +28936,7 @@ async function readFileChunk(dataDir2, recentJsonPath2, rawPath, offset = 0, len
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
   if (!SUPPORTED_EXTS.has(ext)) {
-    throw new Error(`\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u683C\u5F0F: ${ext}\uFF08\u4EC5\u652F\u6301 .pdf / .docx\uFF09`);
+    throw new Error(`\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u683C\u5F0F: ${ext}\uFF08\u4EC5\u652F\u6301 .pdf / .docx / .pptx\uFF09`);
   }
   const st = await fs.stat(resolved);
   if (!st.isFile()) {
@@ -28979,6 +28980,7 @@ async function exists(p2) {
 async function listOpenWithApps(rawPath) {
   const ext = path.extname(normalizeInputPath(rawPath)).toLowerCase();
   const isPdf = ext === ".pdf";
+  const isPpt = ext === ".pptx" || ext === ".ppt";
   const apps = [
     { id: "__default__", name: "\u7CFB\u7EDF\u9ED8\u8BA4\u5E94\u7528", icon: "\u26A1" }
   ];
@@ -29002,6 +29004,13 @@ async function listOpenWithApps(rawPath) {
       { bundle: "Firefox.app", label: "Firefox", icon: "\u{1F98A}" },
       { bundle: "Skim.app", label: "Skim", icon: "\u{1F4D6}" },
       { bundle: "Books.app", label: "\u56FE\u4E66 (Books)", icon: "\u{1F4DA}" }
+    ] : isPpt ? [
+      { bundle: "Keynote.app", label: "Keynote \u8BB2\u6F14", icon: "\u{1F3AC}" },
+      { bundle: "Microsoft PowerPoint.app", label: "Microsoft PowerPoint", icon: "\u{1F4D9}" },
+      { bundle: "WPS Office.app", label: "WPS Office", icon: "\u{1F4DD}" },
+      { bundle: "wpsoffice.app", label: "WPS Office", icon: "\u{1F4DD}" },
+      { bundle: "LibreOffice.app", label: "LibreOffice", icon: "\u{1F4C3}" },
+      { bundle: "ONLYOFFICE.app", label: "ONLYOFFICE", icon: "\u{1F4C4}" }
     ] : [
       { bundle: "Microsoft Word.app", label: "Microsoft Word", icon: "\u{1F4D8}" },
       { bundle: "Pages.app", label: "Pages \u6587\u7A3F", icon: "\u{1F4C4}" },
@@ -29088,13 +29097,47 @@ async function listOpenWithApps(rawPath) {
           path.join(pf, "SumatraPDF", "SumatraPDF.exe")
         ]
       }
+    ] : isPpt ? [
+      {
+        label: "Microsoft PowerPoint",
+        icon: "\u{1F4D9}",
+        paths: [
+          path.join(pf, "Microsoft Office", "root", "Office16", "POWERPNT.EXE"),
+          path.join(pf86, "Microsoft Office", "root", "Office16", "POWERPNT.EXE")
+        ]
+      },
+      {
+        label: "WPS Office",
+        icon: "\u{1F4DD}",
+        paths: [
+          path.join(localApp, "Kingsoft", "WPS Office", "ksolaunch.exe"),
+          path.join(pf86, "Kingsoft", "WPS Office", "ksolaunch.exe")
+        ]
+      },
+      {
+        label: "LibreOffice Impress",
+        icon: "\u{1F4C3}",
+        paths: [
+          path.join(pf, "LibreOffice", "program", "simpress.exe"),
+          path.join(pf86, "LibreOffice", "program", "simpress.exe")
+        ]
+      },
+      {
+        label: "ONLYOFFICE",
+        icon: "\u{1F4C4}",
+        paths: [
+          path.join(pf, "ONLYOFFICE", "DesktopEditors", "DesktopEditors.exe"),
+          path.join(pf86, "ONLYOFFICE", "DesktopEditors", "DesktopEditors.exe")
+        ]
+      }
     ] : [
       {
         label: "Microsoft Word",
         icon: "\u{1F4D8}",
         paths: [
           path.join(pf, "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
-          path.join(pf86, "Microsoft Office", "root", "Office16", "WINWORD.EXE")
+          path.join(pf86, "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
+          path.join(pf, "Microsoft Office", "Office15", "WINWORD.EXE")
         ]
       },
       {
@@ -29111,6 +29154,14 @@ async function listOpenWithApps(rawPath) {
         paths: [
           path.join(pf, "LibreOffice", "program", "swriter.exe"),
           path.join(pf86, "LibreOffice", "program", "swriter.exe")
+        ]
+      },
+      {
+        label: "ONLYOFFICE",
+        icon: "\u{1F4C4}",
+        paths: [
+          path.join(pf, "ONLYOFFICE", "DesktopEditors", "DesktopEditors.exe"),
+          path.join(pf86, "ONLYOFFICE", "DesktopEditors", "DesktopEditors.exe")
         ]
       }
     ];
@@ -29144,8 +29195,8 @@ async function listOpenWithApps(rawPath) {
 async function openExternalFile(rawPath, appId) {
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
-  if (!SUPPORTED_EXTS.has(ext) && ext !== ".doc") {
-    throw new Error("\u4EC5\u5141\u8BB8\u6253\u5F00 .pdf / .docx / .doc \u6587\u4EF6");
+  if (!OPEN_ALLOWED_EXTS.has(ext)) {
+    throw new Error("\u4EC5\u5141\u8BB8\u6253\u5F00 .pdf / .docx / .doc / .pptx / .ppt \u6587\u4EF6");
   }
   await fs.access(resolved);
   const targetApp = appId?.trim() || "__default__";
@@ -29222,8 +29273,8 @@ async function revealInFileManager(rawPath) {
   const st = await fs.stat(resolved);
   if (st.isFile()) {
     const ext = path.extname(resolved).toLowerCase();
-    if (!SUPPORTED_EXTS.has(ext) && ext !== ".doc") {
-      throw new Error("\u4EC5\u5141\u8BB8\u5B9A\u4F4D .pdf / .docx / .doc \u6587\u4EF6");
+    if (!OPEN_ALLOWED_EXTS.has(ext)) {
+      throw new Error("\u4EC5\u5141\u8BB8\u5B9A\u4F4D .pdf / .docx / .doc / .pptx / .ppt \u6587\u4EF6");
     }
   }
   if (process.platform === "darwin") {
@@ -29244,6 +29295,39 @@ async function revealInFileManager(rawPath) {
     });
   }
   return resolved;
+}
+async function getFileStat(rawPath) {
+  const resolved = expandPath(rawPath);
+  const ext = path.extname(resolved).toLowerCase();
+  if (!SUPPORTED_EXTS.has(ext)) {
+    throw new Error("\u4EC5\u652F\u6301\u76D1\u542C .pdf / .docx / .pptx \u6587\u4EF6");
+  }
+  const st = await fs.stat(resolved);
+  if (!st.isFile()) {
+    throw new Error(`\u76EE\u6807\u4E0D\u662F\u6587\u4EF6: ${resolved}`);
+  }
+  return {
+    path: resolved,
+    size: st.size,
+    mtime: st.mtimeMs
+  };
+}
+async function saveAnnotationSnapshot(dataDir2, pngDataUrl) {
+  const prefix = "data:image/png;base64,";
+  if (!pngDataUrl || !pngDataUrl.startsWith(prefix)) {
+    throw new Error("\u65E0\u6548\u7684 PNG \u622A\u56FE\u6570\u636E");
+  }
+  const b64 = pngDataUrl.slice(prefix.length);
+  const buf = Buffer.from(b64, "base64");
+  if (buf.byteLength === 0 || buf.byteLength > 8 * 1024 * 1024) {
+    throw new Error("\u622A\u56FE\u5927\u5C0F\u8D85\u51FA\u9650\u5236");
+  }
+  const snapDir = path.join(dataDir2, "snapshots");
+  await fs.mkdir(snapDir, { recursive: true });
+  const fileName = `anno_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`;
+  const outPath = path.join(snapDir, fileName);
+  await fs.writeFile(outPath, buf);
+  return { path: outPath };
 }
 
 // src/server.ts
@@ -29281,7 +29365,7 @@ async function handlePreviewDocument(rawPath, locationLabel = "\u4FA7\u8FB9\u680
       content: [
         {
           type: "text",
-          text: `\u5DF2\u5728${locationLabel}\u6253\u5F00\u6587\u6863\u9884\u89C8\u5668\uFF08\u9ED8\u8BA4\u76EE\u5F55\uFF1A${listing.cwd}\uFF09\u3002\u652F\u6301\u76F4\u63A5\u62D6\u62FD\u3001\u9009\u62E9\u6216\u6D4F\u89C8\u672C\u5730 PDF \u548C Word (.docx) \u6587\u4EF6\uFF0C\u5E76\u652F\u6301\u9F20\u6807\u6EDA\u8F6E / \u89E6\u63A7\u677F\u634F\u5408\u7F29\u653E\u4E0E\u62D6\u62FD\u5E73\u79FB\u3002`
+          text: `\u5DF2\u5728${locationLabel}\u6253\u5F00\u6587\u6863\u9884\u89C8\u5668\uFF08\u9ED8\u8BA4\u76EE\u5F55\uFF1A${listing.cwd}\uFF09\u3002\u652F\u6301\u76F4\u63A5\u62D6\u62FD\u3001\u9009\u62E9\u6216\u6D4F\u89C8\u672C\u5730 PDF\u3001Word (.docx) \u4E0E PowerPoint (.pptx) \u6587\u4EF6\uFF0C\u5E76\u652F\u6301\u9F20\u6807\u6EDA\u8F6E\u7F29\u653E\u3001\u6807\u6CE8\u4FEE\u6539\u4E0E\u81EA\u52A8\u5237\u65B0\u3002`
         }
       ],
       structuredContent: {
@@ -29319,7 +29403,7 @@ async function handlePreviewDocument(rawPath, locationLabel = "\u4FA7\u8FB9\u680
         content: [
           {
             type: "text",
-            text: `\u6682\u4E0D\u652F\u6301\u76F4\u63A5\u9884\u89C8 ${ext || "\u8BE5\u7C7B\u578B"} \u6587\u4EF6\uFF08\u76EE\u524D\u652F\u6301 .pdf \u548C .docx\uFF09\uFF1A${resolved}`
+            text: `\u6682\u4E0D\u652F\u6301\u76F4\u63A5\u9884\u89C8 ${ext || "\u8BE5\u7C7B\u578B"} \u6587\u4EF6\uFF08\u76EE\u524D\u652F\u6301 .pdf\u3001.docx \u548C .pptx\uFF09\uFF1A${resolved}`
           }
         ],
         structuredContent: {
@@ -29327,7 +29411,7 @@ async function handlePreviewDocument(rawPath, locationLabel = "\u4FA7\u8FB9\u680
           ...listing2,
           recentFiles,
           quickDirs,
-          error: `\u6682\u4E0D\u652F\u6301\u76F4\u63A5\u9884\u89C8 ${ext || "\u8BE5\u7C7B\u578B"} \u6587\u4EF6\uFF0C\u76EE\u524D\u652F\u6301 .pdf \u548C .docx\u3002`
+          error: `\u6682\u4E0D\u652F\u6301\u76F4\u63A5\u9884\u89C8 ${ext || "\u8BE5\u7C7B\u578B"} \u6587\u4EF6\uFF0C\u76EE\u524D\u652F\u6301 .pdf\u3001.docx \u548C .pptx\u3002`
         }
       };
     }
@@ -29372,14 +29456,14 @@ async function handlePreviewDocument(rawPath, locationLabel = "\u4FA7\u8FB9\u680
 }
 var server = new McpServer({
   name: "doc-viewer",
-  version: "1.1.0"
+  version: "1.8.0"
 });
 N3(
   server,
   "Doc Viewer UI",
   APP_URI,
   {
-    description: "Interactive PDF and Word (.docx) previewer with mouse zoom and pan",
+    description: "Interactive PDF and Word (.docx) previewer with mouse zoom, annotations, and live reload",
     mimeType: p,
     _meta: {
       ui: {
@@ -29410,7 +29494,7 @@ K3(
   "preview_document",
   {
     title: "\u6587\u6863\u9884\u89C8",
-    description: "Open the interactive Doc Viewer in the Antigravity side pane to preview local PDF (.pdf) or Word (.docx) documents with mouse zoom & pan.",
+    description: "Open the interactive Doc Viewer in the Antigravity side pane to preview local PDF (.pdf) or Word (.docx) documents with mouse zoom, inline edit annotations, and live reload.",
     inputSchema: {
       path: external_exports.string().optional().describe(
         "Optional path to a .pdf or .docx file to preview, or a folder to browse. Leave empty to open the file browser."
@@ -29435,7 +29519,7 @@ K3(
   "preview_document_inline",
   {
     title: "\u5BF9\u8BDD\u5185\u9884\u89C8\u6587\u6863",
-    description: "Render the interactive PDF (.pdf) and Word (.docx) document viewer directly inline inside the conversation thread with mouse zoom & pan.",
+    description: "Render the interactive PDF (.pdf) and Word (.docx) document viewer directly inline inside the conversation thread.",
     inputSchema: {
       path: external_exports.string().optional().describe(
         "Optional path to a .pdf or .docx file to preview inline, or a folder to browse."
@@ -29604,8 +29688,64 @@ server.registerTool(
     try {
       const resolved = await revealInFileManager(rawPath);
       return {
-        content: [{ type: "text", text: `\u5DF2\u5728\u8BBF\u8FBE\u4E2D\u5B9A\u4F4D ${path2.basename(resolved)}` }],
+        content: [{ type: "text", text: `\u5DF2\u5728\u6587\u4EF6\u7BA1\u7406\u5668\u4E2D\u5B9A\u4F4D ${path2.basename(resolved)}` }],
         structuredContent: { ok: true, path: resolved }
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  }
+);
+server.registerTool(
+  "app_file_stat",
+  {
+    description: "Check modification time and size of a local .pdf or .docx file.",
+    inputSchema: {
+      path: external_exports.string().describe("Path to the local .pdf or .docx file")
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async ({ path: rawPath }) => {
+    try {
+      const st = await getFileStat(rawPath);
+      return {
+        content: [{ type: "text", text: `mtime=${st.mtime} size=${st.size}` }],
+        structuredContent: st
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  }
+);
+server.registerTool(
+  "app_save_snapshot",
+  {
+    description: "Save a cropped PNG snapshot of a selected document region for AI inspection.",
+    inputSchema: {
+      pngDataUrl: external_exports.string().describe("Base64 PNG data URL (data:image/png;base64,...)")
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async ({ pngDataUrl }) => {
+    try {
+      const res = await saveAnnotationSnapshot(dataDir, pngDataUrl);
+      return {
+        content: [{ type: "text", text: `Saved snapshot: ${res.path}` }],
+        structuredContent: res
       };
     } catch (err) {
       return {

@@ -12,7 +12,8 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 var DEFAULT_CHUNK_SIZE = 1536 * 1024;
 var MAX_CHUNK_SIZE = 3 * 1024 * 1024;
-var SUPPORTED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx"]);
+var SUPPORTED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx", ".pptx"]);
+var OPEN_ALLOWED_EXTS = /* @__PURE__ */ new Set([".pdf", ".docx", ".doc", ".pptx", ".ppt"]);
 function normalizeInputPath(raw, platform = process.platform) {
   let trimmed = raw.trim();
   if (/^file:\/\//i.test(trimmed)) {
@@ -148,7 +149,7 @@ async function readFileChunk(dataDir2, recentJsonPath2, rawPath, offset = 0, len
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
   if (!SUPPORTED_EXTS.has(ext)) {
-    throw new Error(`\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u683C\u5F0F: ${ext}\uFF08\u4EC5\u652F\u6301 .pdf / .docx\uFF09`);
+    throw new Error(`\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u683C\u5F0F: ${ext}\uFF08\u4EC5\u652F\u6301 .pdf / .docx / .pptx\uFF09`);
   }
   const st = await fs.stat(resolved);
   if (!st.isFile()) {
@@ -192,6 +193,7 @@ async function exists(p) {
 async function listOpenWithApps(rawPath) {
   const ext = path.extname(normalizeInputPath(rawPath)).toLowerCase();
   const isPdf = ext === ".pdf";
+  const isPpt = ext === ".pptx" || ext === ".ppt";
   const apps = [
     { id: "__default__", name: "\u7CFB\u7EDF\u9ED8\u8BA4\u5E94\u7528", icon: "\u26A1" }
   ];
@@ -215,6 +217,13 @@ async function listOpenWithApps(rawPath) {
       { bundle: "Firefox.app", label: "Firefox", icon: "\u{1F98A}" },
       { bundle: "Skim.app", label: "Skim", icon: "\u{1F4D6}" },
       { bundle: "Books.app", label: "\u56FE\u4E66 (Books)", icon: "\u{1F4DA}" }
+    ] : isPpt ? [
+      { bundle: "Keynote.app", label: "Keynote \u8BB2\u6F14", icon: "\u{1F3AC}" },
+      { bundle: "Microsoft PowerPoint.app", label: "Microsoft PowerPoint", icon: "\u{1F4D9}" },
+      { bundle: "WPS Office.app", label: "WPS Office", icon: "\u{1F4DD}" },
+      { bundle: "wpsoffice.app", label: "WPS Office", icon: "\u{1F4DD}" },
+      { bundle: "LibreOffice.app", label: "LibreOffice", icon: "\u{1F4C3}" },
+      { bundle: "ONLYOFFICE.app", label: "ONLYOFFICE", icon: "\u{1F4C4}" }
     ] : [
       { bundle: "Microsoft Word.app", label: "Microsoft Word", icon: "\u{1F4D8}" },
       { bundle: "Pages.app", label: "Pages \u6587\u7A3F", icon: "\u{1F4C4}" },
@@ -301,13 +310,47 @@ async function listOpenWithApps(rawPath) {
           path.join(pf, "SumatraPDF", "SumatraPDF.exe")
         ]
       }
+    ] : isPpt ? [
+      {
+        label: "Microsoft PowerPoint",
+        icon: "\u{1F4D9}",
+        paths: [
+          path.join(pf, "Microsoft Office", "root", "Office16", "POWERPNT.EXE"),
+          path.join(pf86, "Microsoft Office", "root", "Office16", "POWERPNT.EXE")
+        ]
+      },
+      {
+        label: "WPS Office",
+        icon: "\u{1F4DD}",
+        paths: [
+          path.join(localApp, "Kingsoft", "WPS Office", "ksolaunch.exe"),
+          path.join(pf86, "Kingsoft", "WPS Office", "ksolaunch.exe")
+        ]
+      },
+      {
+        label: "LibreOffice Impress",
+        icon: "\u{1F4C3}",
+        paths: [
+          path.join(pf, "LibreOffice", "program", "simpress.exe"),
+          path.join(pf86, "LibreOffice", "program", "simpress.exe")
+        ]
+      },
+      {
+        label: "ONLYOFFICE",
+        icon: "\u{1F4C4}",
+        paths: [
+          path.join(pf, "ONLYOFFICE", "DesktopEditors", "DesktopEditors.exe"),
+          path.join(pf86, "ONLYOFFICE", "DesktopEditors", "DesktopEditors.exe")
+        ]
+      }
     ] : [
       {
         label: "Microsoft Word",
         icon: "\u{1F4D8}",
         paths: [
           path.join(pf, "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
-          path.join(pf86, "Microsoft Office", "root", "Office16", "WINWORD.EXE")
+          path.join(pf86, "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
+          path.join(pf, "Microsoft Office", "Office15", "WINWORD.EXE")
         ]
       },
       {
@@ -324,6 +367,14 @@ async function listOpenWithApps(rawPath) {
         paths: [
           path.join(pf, "LibreOffice", "program", "swriter.exe"),
           path.join(pf86, "LibreOffice", "program", "swriter.exe")
+        ]
+      },
+      {
+        label: "ONLYOFFICE",
+        icon: "\u{1F4C4}",
+        paths: [
+          path.join(pf, "ONLYOFFICE", "DesktopEditors", "DesktopEditors.exe"),
+          path.join(pf86, "ONLYOFFICE", "DesktopEditors", "DesktopEditors.exe")
         ]
       }
     ];
@@ -357,8 +408,8 @@ async function listOpenWithApps(rawPath) {
 async function openExternalFile(rawPath, appId) {
   const resolved = expandPath(rawPath);
   const ext = path.extname(resolved).toLowerCase();
-  if (!SUPPORTED_EXTS.has(ext) && ext !== ".doc") {
-    throw new Error("\u4EC5\u5141\u8BB8\u6253\u5F00 .pdf / .docx / .doc \u6587\u4EF6");
+  if (!OPEN_ALLOWED_EXTS.has(ext)) {
+    throw new Error("\u4EC5\u5141\u8BB8\u6253\u5F00 .pdf / .docx / .doc / .pptx / .ppt \u6587\u4EF6");
   }
   await fs.access(resolved);
   const targetApp = appId?.trim() || "__default__";
@@ -435,8 +486,8 @@ async function revealInFileManager(rawPath) {
   const st = await fs.stat(resolved);
   if (st.isFile()) {
     const ext = path.extname(resolved).toLowerCase();
-    if (!SUPPORTED_EXTS.has(ext) && ext !== ".doc") {
-      throw new Error("\u4EC5\u5141\u8BB8\u5B9A\u4F4D .pdf / .docx / .doc \u6587\u4EF6");
+    if (!OPEN_ALLOWED_EXTS.has(ext)) {
+      throw new Error("\u4EC5\u5141\u8BB8\u5B9A\u4F4D .pdf / .docx / .doc / .pptx / .ppt \u6587\u4EF6");
     }
   }
   if (process.platform === "darwin") {
@@ -457,6 +508,39 @@ async function revealInFileManager(rawPath) {
     });
   }
   return resolved;
+}
+async function getFileStat(rawPath) {
+  const resolved = expandPath(rawPath);
+  const ext = path.extname(resolved).toLowerCase();
+  if (!SUPPORTED_EXTS.has(ext)) {
+    throw new Error("\u4EC5\u652F\u6301\u76D1\u542C .pdf / .docx / .pptx \u6587\u4EF6");
+  }
+  const st = await fs.stat(resolved);
+  if (!st.isFile()) {
+    throw new Error(`\u76EE\u6807\u4E0D\u662F\u6587\u4EF6: ${resolved}`);
+  }
+  return {
+    path: resolved,
+    size: st.size,
+    mtime: st.mtimeMs
+  };
+}
+async function saveAnnotationSnapshot(dataDir2, pngDataUrl) {
+  const prefix = "data:image/png;base64,";
+  if (!pngDataUrl || !pngDataUrl.startsWith(prefix)) {
+    throw new Error("\u65E0\u6548\u7684 PNG \u622A\u56FE\u6570\u636E");
+  }
+  const b64 = pngDataUrl.slice(prefix.length);
+  const buf = Buffer.from(b64, "base64");
+  if (buf.byteLength === 0 || buf.byteLength > 8 * 1024 * 1024) {
+    throw new Error("\u622A\u56FE\u5927\u5C0F\u8D85\u51FA\u9650\u5236");
+  }
+  const snapDir = path.join(dataDir2, "snapshots");
+  await fs.mkdir(snapDir, { recursive: true });
+  const fileName = `anno_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`;
+  const outPath = path.join(snapDir, fileName);
+  await fs.writeFile(outPath, buf);
+  return { path: outPath };
 }
 async function scanDirForDocs(dir, source, out, depth = 0) {
   if (depth > 3) return;
@@ -490,15 +574,15 @@ async function scanDirForDocs(dir, source, out, depth = 0) {
 }
 function extractDocPathsFromText(text) {
   const candidates = /* @__PURE__ */ new Set();
-  const posixRe = /(?:file:\/\/)?(\/[^\s"'<>|\\\r\n\)\]]+?\.(?:pdf|docx))/gi;
+  const posixRe = /(?:file:\/\/)?(\/[^\s"'<>|\\\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
   for (const m of text.matchAll(posixRe)) {
     if (m[1]) candidates.add(m[1]);
   }
-  const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx))/gi;
+  const winRe = /(?:file:\/\/\/)?([A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
   for (const m of text.matchAll(winRe)) {
     if (m[1]) candidates.add(m[1].replace(/\\\\/g, "\\"));
   }
-  const encRe = /((?:%2F|[A-Za-z]%3A(?:%5C|%2F))[^\s"'<>|\\&?#\r\n\)\]]+?\.(?:pdf|docx))/gi;
+  const encRe = /((?:%2F|[A-Za-z]%3A(?:%5C|%2F))[^\s"'<>|\\&?#\r\n\)\]]+?\.(?:pdf|docx|pptx))/gi;
   for (const m of text.matchAll(encRe)) {
     if (m[1]) candidates.add(m[1]);
   }
@@ -626,6 +710,12 @@ async function main() {
     const convId = data?.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || "";
     const files = await findConversationDocs(convId);
     return { conversationId: convId, files };
+  });
+  app.api("/api/app_file_stat", async (data) => {
+    return getFileStat(data.path);
+  });
+  app.api("/api/app_save_snapshot", async (data) => {
+    return saveAnnotationSnapshot(dataDir, data.pngDataUrl);
   });
   await app.run();
 }

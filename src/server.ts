@@ -15,6 +15,7 @@ import {
   MAX_CHUNK_SIZE,
   SUPPORTED_EXTS,
   expandPath,
+  getFileStat,
   getQuickDirs,
   listDirectory,
   listOpenWithApps,
@@ -23,6 +24,7 @@ import {
   readRecentFiles,
   recordRecentFile,
   revealInFileManager,
+  saveAnnotationSnapshot,
 } from './fs-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -68,7 +70,7 @@ async function handlePreviewDocument(rawPath?: string, locationLabel = '侧边�
       content: [
         {
           type: 'text' as const,
-          text: `已在${locationLabel}打开文档预览器（默认目录：${listing.cwd}）。支持直接拖拽、选择或浏览本地 PDF 和 Word (.docx) 文件，并支持鼠标滚轮 / 触控板捏合缩放与拖拽平移。`,
+          text: `已在${locationLabel}打开文档预览器（默认目录：${listing.cwd}）。支持直接拖拽、选择或浏览本地 PDF、Word (.docx) 与 PowerPoint (.pptx) 文件，并支持鼠标滚轮缩放、标注修改与自动刷新。`,
         },
       ],
       structuredContent: {
@@ -108,7 +110,7 @@ async function handlePreviewDocument(rawPath?: string, locationLabel = '侧边�
         content: [
           {
             type: 'text' as const,
-            text: `暂不支持直接预览 ${ext || '该类型'} 文件（目前支持 .pdf 和 .docx）：${resolved}`,
+            text: `暂不支持直接预览 ${ext || '该类型'} 文件（目前支持 .pdf、.docx 和 .pptx）：${resolved}`,
           },
         ],
         structuredContent: {
@@ -116,7 +118,7 @@ async function handlePreviewDocument(rawPath?: string, locationLabel = '侧边�
           ...listing,
           recentFiles,
           quickDirs,
-          error: `暂不支持直接预览 ${ext || '该类型'} 文件，目前支持 .pdf 和 .docx。`,
+          error: `暂不支持直接预览 ${ext || '该类型'} 文件，目前支持 .pdf、.docx 和 .pptx。`,
         },
       };
     }
@@ -164,7 +166,7 @@ async function handlePreviewDocument(rawPath?: string, locationLabel = '侧边�
 
 const server = new McpServer({
   name: 'doc-viewer',
-  version: '1.1.0',
+  version: '1.8.0',
 });
 
 // 1. UI Resource
@@ -173,7 +175,7 @@ registerAppResource(
   'Doc Viewer UI',
   APP_URI,
   {
-    description: 'Interactive PDF and Word (.docx) previewer with mouse zoom and pan',
+    description: 'Interactive PDF and Word (.docx) previewer with mouse zoom, annotations, and live reload',
     mimeType: RESOURCE_MIME_TYPE,
     _meta: {
       ui: {
@@ -207,7 +209,7 @@ registerAppTool(
   {
     title: '文档预览',
     description:
-      'Open the interactive Doc Viewer in the Antigravity side pane to preview local PDF (.pdf) or Word (.docx) documents with mouse zoom & pan.',
+      'Open the interactive Doc Viewer in the Antigravity side pane to preview local PDF (.pdf) or Word (.docx) documents with mouse zoom, inline edit annotations, and live reload.',
     inputSchema: {
       path: z
         .string()
@@ -231,14 +233,14 @@ registerAppTool(
   async ({ path: rawPath }) => handlePreviewDocument(rawPath, '侧边栏'),
 );
 
-// 3. Inline conversation preview tool (renders directly inside the chat thread!)
+// 3. Inline conversation preview tool
 registerAppTool(
   server,
   'preview_document_inline',
   {
     title: '对话内预览文档',
     description:
-      'Render the interactive PDF (.pdf) and Word (.docx) document viewer directly inline inside the conversation thread with mouse zoom & pan.',
+      'Render the interactive PDF (.pdf) and Word (.docx) document viewer directly inline inside the conversation thread.',
     inputSchema: {
       path: z
         .string()
@@ -349,7 +351,7 @@ server.registerTool(
   },
 );
 
-// 7. App-only tool: open in another application (default or chosen app)
+// 7. App-only tool: open in another application
 server.registerTool(
   'app_open_external',
   {
@@ -383,7 +385,7 @@ server.registerTool(
   },
 );
 
-// 8. App-only tool: list installed applications that can open this file
+// 8. App-only tool: list installed applications
 server.registerTool(
   'app_list_open_apps',
   {
@@ -413,7 +415,7 @@ server.registerTool(
   },
 );
 
-// 8. App-only tool: reveal file in OS file manager (Finder / Explorer)
+// 9. App-only tool: reveal file in OS file manager
 server.registerTool(
   'app_reveal_in_finder',
   {
@@ -431,8 +433,68 @@ server.registerTool(
     try {
       const resolved = await revealInFileManager(rawPath);
       return {
-        content: [{ type: 'text', text: `已在访达中定位 ${path.basename(resolved)}` }],
+        content: [{ type: 'text', text: `已在文件管理器中定位 ${path.basename(resolved)}` }],
         structuredContent: { ok: true, path: resolved },
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  },
+);
+
+// 10. App-only tool: file stat for live auto-reload after edits
+server.registerTool(
+  'app_file_stat',
+  {
+    description: 'Check modification time and size of a local .pdf or .docx file.',
+    inputSchema: {
+      path: z.string().describe('Path to the local .pdf or .docx file'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ path: rawPath }) => {
+    try {
+      const st = await getFileStat(rawPath);
+      return {
+        content: [{ type: 'text', text: `mtime=${st.mtime} size=${st.size}` }],
+        structuredContent: st,
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  },
+);
+
+// 11. App-only tool: save cropped PNG snapshot of an annotated PDF region
+server.registerTool(
+  'app_save_snapshot',
+  {
+    description: 'Save a cropped PNG snapshot of a selected document region for AI inspection.',
+    inputSchema: {
+      pngDataUrl: z.string().describe('Base64 PNG data URL (data:image/png;base64,...)'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ pngDataUrl }) => {
+    try {
+      const res = await saveAnnotationSnapshot(dataDir, pngDataUrl);
+      return {
+        content: [{ type: 'text', text: `Saved snapshot: ${res.path}` }],
+        structuredContent: res,
       };
     } catch (err) {
       return {

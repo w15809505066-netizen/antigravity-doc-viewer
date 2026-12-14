@@ -6,6 +6,7 @@ import {
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import { renderAsync } from 'docx-preview';
+import { renderPptx } from './pptx-renderer.js';
 
 // Run PDF.js worker in-thread (no Web Worker / no fetch) so it works under strict MCP App CSP.
 (globalThis as Record<string, unknown>).pdfjsWorker = pdfjsWorker;
@@ -52,7 +53,7 @@ interface QuickDir {
 
 interface CurrentDoc {
   name: string;
-  ext: 'pdf' | 'docx';
+  ext: 'pdf' | 'docx' | 'pptx';
   path?: string;
   size: number;
   bytes: Uint8Array;
@@ -74,10 +75,37 @@ interface OpenWithApp {
   path?: string;
 }
 
+interface AnnotationItem {
+  id: number;
+  page: number;
+  quote: string;
+  context?: string;
+  comment: string;
+  snapshotPath?: string;
+  rectNorm?: { x: number; y: number; w: number; h: number };
+  emuRect?: { x: number; y: number; cx: number; cy: number; slideCx: number; slideCy: number };
+  regionKind?: 'blank' | 'shapes';
+  targetEl?: HTMLElement | null;
+  boxEl?: HTMLElement | null;
+}
+
+interface PendingAnnotationDraft {
+  page: number;
+  quote: string;
+  context?: string;
+  snapshotDataUrl?: string;
+  snapshotPath?: string;
+  rectNorm?: { x: number; y: number; w: number; h: number };
+  emuRect?: { x: number; y: number; cx: number; cy: number; slideCx: number; slideCy: number };
+  regionKind?: 'blank' | 'shapes';
+  targetEl?: HTMLElement | null;
+  pageWrapEl?: HTMLElement | null;
+}
+
 const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 3.5;
 
-const app = new App({ name: 'Doc Viewer', version: '1.1.0' }, {});
+const app = new App({ name: 'Doc Viewer', version: '1.8.0' }, {});
 const isSidecarMode = typeof window.sidecar === 'object' && window.sidecar !== null;
 
 // State
@@ -89,6 +117,13 @@ let pdfRenderedScale = 1.0;
 let zoomScale = 1.0;
 let fitWidth = true;
 let wheelZoomMode = false;
+let annotateMode = false;
+let annotations: AnnotationItem[] = [];
+let nextAnnoId = 1;
+let pendingDraft: PendingAnnotationDraft | null = null;
+let lastKnownMtime = 0;
+let fileWatchTimer: number | undefined;
+let isAutoReloading = false;
 let browserOpen = true;
 let currentDir = '';
 let parentDir: string | null = null;
@@ -102,6 +137,8 @@ let backendReady = false;
 let activeObserver: IntersectionObserver | null = null;
 let docxBaseWidth = 794;
 let docxBaseHeight = 1123;
+let pptxSlideWidthPx = 960;
+let pptxSlideHeightPx = 540;
 let pdfZoomCommitTimer: number | undefined;
 
 // --- Reliable Theme Luminance Detection (prevents white-on-white or black-on-black) ---
@@ -151,7 +188,7 @@ root.innerHTML = `
       <button id="btn-toggle-browser" class="btn btn-icon btn-active" title="展开/收起文件列表">📁</button>
       <div class="doc-title-wrap">
         <span id="doc-badge" class="badge" style="display:none"></span>
-        <span id="doc-title" class="doc-title">文档预览 (PDF / Word)</span>
+        <span id="doc-title" class="doc-title">文档预览 (PDF / Word / PPT)</span>
       </div>
       <div class="toolbar-group">
         <button id="btn-pick-file" class="btn" title="从本地选择 PDF 或 Word 文件">打开文件</button>
@@ -162,7 +199,7 @@ root.innerHTML = `
         </div>
         <button id="btn-ask-ai" class="btn btn-primary" style="display:none" title="发送此文档给 AI 总结或分析">发给 AI</button>
       </div>
-      <input id="file-input" type="file" accept=".pdf,.docx" style="display:none" />
+      <input id="file-input" type="file" accept=".pdf,.docx,.pptx" style="display:none" />
     </div>
 
     <div id="controls-bar" class="toolbar toolbar-controls" style="display:none">
@@ -180,7 +217,20 @@ root.innerHTML = `
         <button id="btn-zoom-in" class="btn btn-icon" title="放大 (⌘/Ctrl + 滚轮向上)">+</button>
         <button id="btn-fit" class="btn btn-active" title="适应宽度">适宽</button>
         <button id="btn-wheel-zoom" class="btn" title="开启后直接滚动鼠标滚轮即可缩放（不按 Ctrl/⌘ 也能缩放）">🖱️ 滚轮缩放</button>
+        <button id="btn-annotate" class="btn" title="开启后可在 Word 中划词/点段落，或在 PDF 上拉框标注修改要求，一键发给 AI 直接改文档">✏️ 标注修改</button>
+        <button id="btn-reload" class="btn" style="display:none" title="从磁盘重新加载当前文档">🔄 刷新</button>
       </div>
+    </div>
+
+    <div id="anno-bar" class="anno-bar" style="display:none">
+      <div class="anno-bar-top">
+        <span id="anno-bar-guide" class="anno-bar-guide"></span>
+        <div id="anno-bar-actions" class="toolbar-group" style="display:none">
+          <button id="btn-anno-clear" class="btn" style="height:22px;font-size:11px">清空</button>
+          <button id="btn-anno-send-all" class="btn btn-primary" style="height:22px;font-size:11px">🚀 一键发给 AI 修改</button>
+        </div>
+      </div>
+      <div id="anno-list" class="anno-list" style="display:none"></div>
     </div>
   </div>
 
@@ -193,8 +243,8 @@ root.innerHTML = `
       <div id="quick-dirs" class="quick-dirs"></div>
       <div class="browser-scroll">
         <div id="dropzone" class="dropzone">
-          <div class="dropzone-title">拖拽 PDF 或 Word (.docx) 到此处预览</div>
-          <div class="dropzone-sub">或点击选择本地文件 · 支持鼠标滚轮 / 触控板捏合缩放与拖拽平移</div>
+          <div class="dropzone-title">拖拽 PDF、Word (.docx) 或 PPT (.pptx) 到此处预览</div>
+          <div class="dropzone-sub">或点击选择本地文件 · 支持鼠标滚轮缩放、拖拽平移与侧边栏直接标注修改</div>
         </div>
         <div id="conv-section" style="display:none">
           <div class="section-title">
@@ -225,8 +275,25 @@ root.innerHTML = `
     <button id="btn-hide-hint" class="status-bar-close" title="隐藏操作提示">✕</button>
   </footer>
 
+  <div id="anno-modal-backdrop" class="anno-modal-backdrop">
+    <div class="anno-modal" role="dialog" aria-modal="true">
+      <div class="anno-modal-header">
+        <span id="anno-modal-title">✏️ 标注修改</span>
+        <button id="btn-anno-cancel-x" class="status-bar-close" title="关闭">✕</button>
+      </div>
+      <div id="anno-modal-quote" class="anno-modal-quote"></div>
+      <img id="anno-modal-thumb" class="anno-modal-thumb" style="display:none" alt="选中区域截图" />
+      <textarea id="anno-modal-input" class="anno-modal-input" placeholder="输入你希望 AI 如何修改这里（如：精简表述 / 修正错别字 / 补充数据 / 改为分点列出）...&#10;按 ⌘/Ctrl + Enter 立即发送"></textarea>
+      <div class="anno-modal-actions">
+        <button id="btn-anno-cancel" class="btn">取消</button>
+        <button id="btn-anno-queue" class="btn">+ 加入待改列表</button>
+        <button id="btn-anno-send-now" class="btn btn-primary">🚀 立即让 AI 修改</button>
+      </div>
+    </div>
+  </div>
+
   <div id="drag-overlay" class="drag-overlay">
-    <div class="drag-overlay-card">释放鼠标立即预览 PDF / Word 文档</div>
+    <div class="drag-overlay-card">释放鼠标立即预览 PDF / Word / PPT 文档</div>
   </div>
 `;
 
@@ -246,6 +313,23 @@ const btnZoomIn = document.getElementById('btn-zoom-in') as HTMLButtonElement;
 const zoomSlider = document.getElementById('zoom-slider') as HTMLInputElement;
 const btnFit = document.getElementById('btn-fit') as HTMLButtonElement;
 const btnWheelZoom = document.getElementById('btn-wheel-zoom') as HTMLButtonElement;
+const btnAnnotate = document.getElementById('btn-annotate') as HTMLButtonElement;
+const btnReload = document.getElementById('btn-reload') as HTMLButtonElement;
+const annoBar = document.getElementById('anno-bar') as HTMLDivElement;
+const annoBarGuide = document.getElementById('anno-bar-guide') as HTMLSpanElement;
+const annoBarActions = document.getElementById('anno-bar-actions') as HTMLDivElement;
+const annoListEl = document.getElementById('anno-list') as HTMLDivElement;
+const btnAnnoClear = document.getElementById('btn-anno-clear') as HTMLButtonElement;
+const btnAnnoSendAll = document.getElementById('btn-anno-send-all') as HTMLButtonElement;
+const annoModalBackdrop = document.getElementById('anno-modal-backdrop') as HTMLDivElement;
+const annoModalTitle = document.getElementById('anno-modal-title') as HTMLSpanElement;
+const annoModalQuote = document.getElementById('anno-modal-quote') as HTMLDivElement;
+const annoModalThumb = document.getElementById('anno-modal-thumb') as HTMLImageElement;
+const annoModalInput = document.getElementById('anno-modal-input') as HTMLTextAreaElement;
+const btnAnnoCancelX = document.getElementById('btn-anno-cancel-x') as HTMLButtonElement;
+const btnAnnoCancel = document.getElementById('btn-anno-cancel') as HTMLButtonElement;
+const btnAnnoQueue = document.getElementById('btn-anno-queue') as HTMLButtonElement;
+const btnAnnoSendNow = document.getElementById('btn-anno-send-now') as HTMLButtonElement;
 const zoomLabel = document.getElementById('zoom-label') as HTMLSpanElement;
 const btnPickFile = document.getElementById('btn-pick-file') as HTMLButtonElement;
 const btnRevealLoc = document.getElementById('btn-reveal-loc') as HTMLButtonElement;
@@ -318,12 +402,109 @@ function clampZoom(v: number): number {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(v * 1000) / 1000));
 }
 
+function docIcon(ext?: string): string {
+  const e = (ext || '').toLowerCase();
+  if (e === 'pdf') return '📕';
+  if (e === 'pptx' || e === 'ppt') return '📙';
+  return '📘';
+}
+
 function updatePanCursor() {
   const canPan =
     Boolean(currentDoc) &&
+    !annotateMode &&
     (viewerPane.scrollWidth > viewerPane.clientWidth + 4 ||
       viewerPane.scrollHeight > viewerPane.clientHeight + 4);
   viewerPane.classList.toggle('can-pan', canPan);
+  viewerPane.classList.toggle('annotate-docx', Boolean(currentDoc?.ext === 'docx' && annotateMode));
+  viewerPane.classList.toggle('annotate-pptx', Boolean(currentDoc?.ext === 'pptx' && annotateMode));
+  viewerPane.classList.toggle('annotate-pdf', Boolean(currentDoc?.ext === 'pdf' && annotateMode));
+}
+
+function updateAnnotationBar() {
+  btnAnnotate.classList.toggle('btn-active', annotateMode);
+  const show = Boolean(currentDoc && (annotateMode || annotations.length > 0));
+  annoBar.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+
+  if (annotations.length > 0) {
+    annoBarGuide.textContent = `已标注 ${annotations.length} 处修改${annotateMode ? '（可继续点选/框选，或直接发送给 AI）' : ''}`;
+    annoBarActions.style.display = 'flex';
+    btnAnnoSendAll.textContent = `🚀 一键发给 AI 修改 (${annotations.length}处)`;
+    btnAnnoSendAll.disabled = !canSendMessage || !currentDoc?.path;
+    annoListEl.style.display = 'flex';
+    annoListEl.innerHTML = '';
+
+    for (const item of annotations) {
+      const row = document.createElement('div');
+      row.className = 'anno-item';
+      row.innerHTML = `
+        <span class="anno-num">${item.id}</span>
+        <div class="anno-item-body">
+          <div class="anno-item-quote"></div>
+          <div class="anno-item-comment"></div>
+        </div>
+        <button type="button" class="anno-item-del" title="删除此标注">✕</button>
+      `;
+      const qPreview = item.quote ? `第 ${item.page} 页 · "${item.quote.slice(0, 50)}${item.quote.length > 50 ? '…' : ''}"` : `第 ${item.page} 页 · [框选区域]`;
+      (row.querySelector('.anno-item-quote') as HTMLElement).textContent = qPreview;
+      (row.querySelector('.anno-item-comment') as HTMLElement).textContent = item.comment;
+      row.onclick = () => {
+        scrollToPdfPage(item.page);
+        if (item.targetEl) {
+          item.targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      };
+      (row.querySelector('.anno-item-del') as HTMLButtonElement).onclick = (ev) => {
+        ev.stopPropagation();
+        removeAnnotation(item.id);
+      };
+      annoListEl.appendChild(row);
+    }
+  } else {
+    annoBarActions.style.display = 'none';
+    annoListEl.style.display = 'none';
+    annoBarGuide.textContent =
+      currentDoc?.ext === 'pdf'
+        ? '✏️ 标注模式已开启：在 PDF 页面上按住鼠标左键拉框圈出要改的位置，松手输入修改要求即可让 AI 修改'
+        : currentDoc?.ext === 'pptx'
+          ? '✏️ 标注模式已开启：按住鼠标左键拉框圈选任意区域（含空白处，方便美化排版或新增内容），或直接单击文本框修改文字'
+          : '✏️ 标注模式已开启：划词选中文字 或 直接点击任意段落 / 表格单元格，输入修改要求即可让 AI 直接修改文档';
+  }
+}
+
+function removeAnnotation(id: number) {
+  const idx = annotations.findIndex((a) => a.id === id);
+  if (idx < 0) return;
+  const [removed] = annotations.splice(idx, 1);
+  if (removed.targetEl) {
+    const stillUsed = annotations.some((a) => a.targetEl === removed.targetEl);
+    if (!stillUsed) removed.targetEl.classList.remove('docx-annotated-mark');
+  }
+  if (removed.boxEl) removed.boxEl.remove();
+  updateAnnotationBar();
+}
+
+function clearAnnotations() {
+  for (const a of annotations) {
+    if (a.targetEl) a.targetEl.classList.remove('docx-annotated-mark');
+    if (a.boxEl) a.boxEl.remove();
+  }
+  annotations = [];
+  nextAnnoId = 1;
+  updateAnnotationBar();
+}
+
+function showStatusNotice(text: string) {
+  const prev = zoomHint.textContent || '';
+  zoomHint.textContent = text;
+  if (!hintDismissed) statusBar.style.display = 'flex';
+  window.setTimeout(() => {
+    if (zoomHint.textContent === text) {
+      updateZoomControls();
+      if (!zoomHint.textContent) zoomHint.textContent = prev;
+    }
+  }, 4000);
 }
 
 function updateZoomControls() {
@@ -346,13 +527,15 @@ function updateLayout() {
     controlsBar.style.display = 'none';
     pdfControls.style.display = 'none';
     zoomControls.style.display = 'none';
+    annoBar.style.display = 'none';
+    btnReload.style.display = 'none';
     statusBar.style.display = 'none';
     btnRevealLoc.style.display = 'none';
     openExtWrap.style.display = 'none';
     closeOpenExtMenu();
     btnAskAi.style.display = 'none';
     docBadge.style.display = 'none';
-    docTitle.textContent = '文档预览 (PDF / Word)';
+    docTitle.textContent = '文档预览 (PDF / Word / PPT)';
     return;
   }
 
@@ -372,15 +555,24 @@ function updateLayout() {
   docTitle.title = currentDoc.path || currentDoc.name;
   docBadge.style.display = 'inline-flex';
   docBadge.textContent = currentDoc.ext.toUpperCase();
-  docBadge.className = `badge ${currentDoc.ext === 'pdf' ? 'badge-pdf' : 'badge-docx'}`;
+  docBadge.className = `badge ${
+    currentDoc.ext === 'pdf'
+      ? 'badge-pdf'
+      : currentDoc.ext === 'pptx'
+        ? 'badge-pptx'
+        : 'badge-docx'
+  }`;
 
   controlsBar.style.display = 'flex';
   pdfControls.style.display = pdfPageCount > 0 ? 'flex' : 'none';
   zoomControls.style.display = 'flex';
+  btnReload.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
+  btnAnnotate.style.display = currentDoc.path && canSendMessage ? 'inline-flex' : 'none';
   btnRevealLoc.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
   openExtWrap.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
   btnAskAi.style.display = currentDoc.path && canSendMessage ? 'inline-flex' : 'none';
   updateZoomControls();
+  updateAnnotationBar();
 }
 
 function showStatus(message: string, isError = false, progressPct?: number) {
@@ -457,7 +649,7 @@ function renderConvFiles() {
     const el = document.createElement('div');
     el.className = `file-item${currentDoc?.path === item.path ? ' active' : ''}`;
     el.innerHTML = `
-      <span class="file-icon">${item.ext === 'pdf' ? '📕' : '📘'}</span>
+      <span class="file-icon">${docIcon(item.ext)}</span>
       <div class="file-meta">
         <div class="file-name"></div>
         <div class="file-sub"></div>
@@ -497,7 +689,7 @@ function renderRecentFiles() {
     const el = document.createElement('div');
     el.className = `file-item${currentDoc?.path === item.path ? ' active' : ''}`;
     el.innerHTML = `
-      <span class="file-icon">${item.ext === 'pdf' ? '📕' : '📘'}</span>
+      <span class="file-icon">${docIcon(item.ext)}</span>
       <div class="file-meta">
         <div class="file-name"></div>
         <div class="file-sub"></div>
@@ -519,7 +711,7 @@ function renderDirEntries() {
   if (!dirEntries.length) {
     const empty = document.createElement('div');
     empty.className = 'empty-hint';
-    empty.textContent = '此目录下没有子文件夹或 PDF / Word (.docx) 文件';
+    empty.textContent = '此目录下没有子文件夹或 PDF / Word (.docx) / PPT (.pptx) 文件';
     dirListEl.appendChild(empty);
     return;
   }
@@ -527,7 +719,7 @@ function renderDirEntries() {
   for (const entry of dirEntries) {
     const el = document.createElement('div');
     el.className = `file-item${currentDoc?.path === entry.path ? ' active' : ''}`;
-    const icon = entry.isDir ? '📁' : entry.ext === 'pdf' ? '📕' : '📘';
+    const icon = entry.isDir ? '📁' : docIcon(entry.ext);
     el.innerHTML = `
       <span class="file-icon">${icon}</span>
       <div class="file-meta">
@@ -622,30 +814,44 @@ async function refreshRecent() {
   }
 }
 
-async function loadFileFromServer(filePath: string) {
+async function loadFileFromServer(
+  filePath: string,
+  options?: { preserveScroll?: boolean; silent?: boolean },
+) {
   if (!backendReady) return;
   const lower = filePath.toLowerCase();
-  if (lower.endsWith('.doc')) {
+  if (lower.endsWith('.doc') || lower.endsWith('.ppt')) {
     browserOpen = false;
     currentDoc = null;
     updateLayout();
     showStatus(
-      '暂不支持旧版二进制 .doc 格式直接渲染。请先另存为 .docx，或用系统 Word/Pages 打开。',
+      `暂不支持旧版二进制 ${lower.endsWith('.ppt') ? '.ppt' : '.doc'} 格式直接渲染。请先另存为 ${lower.endsWith('.ppt') ? '.pptx' : '.docx'}，或用系统软件打开。`,
       true,
     );
     return;
   }
 
+  const savedScrollLeft = options?.preserveScroll ? viewerPane.scrollLeft : 0;
+  const savedScrollTop = options?.preserveScroll ? viewerPane.scrollTop : 0;
+  const savedFitWidth = options?.preserveScroll ? fitWidth : true;
+  const savedZoomScale = options?.preserveScroll ? zoomScale : 1.0;
+
   browserOpen = false;
   viewerPane.classList.remove('hidden');
-  showStatus('正在加载文档...', false, 5);
+  if (!options?.silent) {
+    showStatus('正在加载文档...', false, 5);
+  }
 
   try {
     const chunks: Uint8Array[] = [];
     let offset = 0;
     let totalSize = 0;
     let fileName = getPathBasename(filePath);
-    let ext: 'pdf' | 'docx' = lower.endsWith('.docx') ? 'docx' : 'pdf';
+    let ext: 'pdf' | 'docx' | 'pptx' = lower.endsWith('.docx')
+      ? 'docx'
+      : lower.endsWith('.pptx')
+        ? 'pptx'
+        : 'pdf';
     let resolvedPath = filePath;
 
     while (true) {
@@ -662,7 +868,7 @@ async function loadFileFromServer(filePath: string) {
       }>('app_read_file_chunk', { path: filePath, offset });
 
       fileName = res.name || fileName;
-      ext = res.ext === 'docx' ? 'docx' : 'pdf';
+      ext = res.ext === 'docx' ? 'docx' : res.ext === 'pptx' ? 'pptx' : 'pdf';
       resolvedPath = res.path || resolvedPath;
       totalSize = res.totalSize;
 
@@ -671,7 +877,9 @@ async function loadFileFromServer(filePath: string) {
 
       const loaded = res.nextOffset;
       const pct = totalSize > 0 ? Math.round((loaded / totalSize) * 100) : 100;
-      showStatus(`正在加载 ${fileName} (${pct}%)...`, false, pct);
+      if (!options?.silent) {
+        showStatus(`正在加载 ${fileName} (${pct}%)...`, false, pct);
+      }
 
       if (!res.hasMore) break;
       offset = res.nextOffset;
@@ -685,31 +893,43 @@ async function loadFileFromServer(filePath: string) {
       pos += c.byteLength;
     }
 
-    await openDocumentBytes({
-      name: fileName,
-      ext,
-      path: resolvedPath,
-      size: merged.byteLength,
-      bytes: merged,
-    });
+    await openDocumentBytes(
+      {
+        name: fileName,
+        ext,
+        path: resolvedPath,
+        size: merged.byteLength,
+        bytes: merged,
+      },
+      options?.preserveScroll
+        ? { fitWidth: savedFitWidth, zoomScale: savedZoomScale, scrollLeft: savedScrollLeft, scrollTop: savedScrollTop }
+        : undefined,
+    );
+    await syncCurrentFileMtime();
+    startFileWatch();
     void refreshRecent();
   } catch (err) {
-    showStatus(
-      `加载失败：${err instanceof Error ? err.message : String(err)}`,
-      true,
-    );
+    if (!options?.silent) {
+      showStatus(
+        `加载失败：${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    }
   }
 }
 
 async function openLocalFile(file: File) {
   const lower = file.name.toLowerCase();
-  if (lower.endsWith('.doc')) {
+  if (lower.endsWith('.doc') || lower.endsWith('.ppt')) {
     browserOpen = false;
-    showStatus('旧版 .doc 格式暂不支持直接渲染，请另存为 .docx 后再预览。', true);
+    showStatus(
+      `旧版 ${lower.endsWith('.ppt') ? '.ppt' : '.doc'} 格式暂不支持直接渲染，请另存为 ${lower.endsWith('.ppt') ? '.pptx' : '.docx'} 后再预览。`,
+      true,
+    );
     return;
   }
-  if (!lower.endsWith('.pdf') && !lower.endsWith('.docx')) {
-    showStatus('仅支持预览 .pdf 和 .docx 文件。', true);
+  if (!lower.endsWith('.pdf') && !lower.endsWith('.docx') && !lower.endsWith('.pptx')) {
+    showStatus('仅支持预览 .pdf、.docx 和 .pptx 文件。', true);
     return;
   }
   browserOpen = false;
@@ -717,17 +937,71 @@ async function openLocalFile(file: File) {
   const buf = await file.arrayBuffer();
   await openDocumentBytes({
     name: file.name,
-    ext: lower.endsWith('.docx') ? 'docx' : 'pdf',
+    ext: lower.endsWith('.docx') ? 'docx' : lower.endsWith('.pptx') ? 'pptx' : 'pdf',
     size: buf.byteLength,
     bytes: new Uint8Array(buf),
   });
 }
 
-async function openDocumentBytes(doc: CurrentDoc) {
+async function syncCurrentFileMtime() {
+  if (!currentDoc?.path || !backendReady) {
+    lastKnownMtime = 0;
+    return;
+  }
+  try {
+    const st = await callBackend<{ mtime: number }>('app_file_stat', { path: currentDoc.path });
+    if (typeof st.mtime === 'number') {
+      lastKnownMtime = st.mtime;
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function stopFileWatch() {
+  if (fileWatchTimer !== undefined) {
+    window.clearInterval(fileWatchTimer);
+    fileWatchTimer = undefined;
+  }
+}
+
+function startFileWatch() {
+  stopFileWatch();
+  if (!currentDoc?.path || !backendReady) return;
+  fileWatchTimer = window.setInterval(async () => {
+    if (
+      !currentDoc?.path ||
+      !backendReady ||
+      isAutoReloading ||
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
+    try {
+      const st = await callBackend<{ mtime: number }>('app_file_stat', { path: currentDoc.path });
+      if (typeof st.mtime === 'number' && lastKnownMtime > 0 && st.mtime > lastKnownMtime + 50) {
+        isAutoReloading = true;
+        try {
+          await loadFileFromServer(currentDoc.path, { preserveScroll: true, silent: true });
+          showStatusNotice('✅ 检测到文档已更新，已自动刷新预览');
+        } finally {
+          isAutoReloading = false;
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }, 2500);
+}
+
+async function openDocumentBytes(
+  doc: CurrentDoc,
+  restore?: { fitWidth: boolean; zoomScale: number; scrollLeft: number; scrollTop: number },
+) {
   cleanupViewer();
   currentDoc = doc;
-  fitWidth = true;
-  zoomScale = 1.0;
+  fitWidth = restore ? restore.fitWidth : true;
+  zoomScale = restore ? restore.zoomScale : 1.0;
   updateLayout();
   renderConvFiles();
   renderRecentFiles();
@@ -735,12 +1009,22 @@ async function openDocumentBytes(doc: CurrentDoc) {
 
   if (doc.ext === 'pdf') {
     await renderPdf(doc.bytes);
+  } else if (doc.ext === 'pptx') {
+    await renderPptxDocument(doc.bytes);
   } else {
     await renderDocx(doc.bytes);
+  }
+
+  if (restore) {
+    viewerPane.scrollLeft = restore.scrollLeft;
+    viewerPane.scrollTop = restore.scrollTop;
   }
 }
 
 function cleanupViewer() {
+  stopFileWatch();
+  clearAnnotations();
+  closeAnnoModal();
   window.clearTimeout(pdfZoomCommitTimer);
   viewerContent.style.transform = '';
   if (activeObserver) {
@@ -778,7 +1062,7 @@ function applyZoomInteractive(
   zoomScale = clamped;
   updateZoomControls();
 
-  if (currentDoc.ext === 'docx') {
+  if (currentDoc.ext === 'docx' || currentDoc.ext === 'pptx') {
     applyDocxZoom();
     viewerPane.scrollLeft = Math.max(0, contentX * ratio - anchorX);
     viewerPane.scrollTop = Math.max(0, contentY * ratio - anchorY);
@@ -1182,6 +1466,62 @@ async function renderDocx(bytes: Uint8Array) {
   }
 }
 
+// --- PowerPoint (PPTX) Renderer ---
+async function renderPptxDocument(bytes: Uint8Array) {
+  showStatus('正在渲染 PPT 幻灯片...', false, 70);
+  try {
+    viewerContent.innerHTML = '';
+    const scaleBox = document.createElement('div');
+    scaleBox.className = 'docx-scale-box';
+    const docHost = document.createElement('div');
+    docHost.className = 'docx-host';
+    scaleBox.appendChild(docHost);
+    viewerContent.appendChild(scaleBox);
+
+    const { pageCount, slideWidth, slideHeight } = await renderPptx(bytes, docHost);
+    pptxSlideWidthPx = slideWidth;
+    pptxSlideHeightPx = slideHeight;
+    pdfPageCount = pageCount;
+    pdfCurrentPage = 1;
+    pageTotal.textContent = `/ ${pageCount}`;
+    pageInput.max = String(Math.max(1, pageCount));
+    pageInput.value = '1';
+    pdfControls.style.display = pageCount > 0 ? 'flex' : 'none';
+
+    const slides = Array.from(docHost.querySelectorAll('section.pptx-slide')) as HTMLElement[];
+    if (activeObserver) {
+      activeObserver.disconnect();
+      activeObserver = null;
+    }
+    activeObserver = new IntersectionObserver(
+      (entries) => {
+        let topVisible: number | null = null;
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const p = Number((entry.target as HTMLElement).dataset.page);
+            if (topVisible === null || p < topVisible) topVisible = p;
+          }
+        }
+        if (topVisible !== null) {
+          pdfCurrentPage = topVisible;
+          pageInput.value = String(topVisible);
+        }
+      },
+      { root: viewerPane, threshold: 0.15 },
+    );
+    slides.forEach((s) => activeObserver?.observe(s));
+
+    docxBaseWidth = Math.max(slideWidth, 640);
+    docxBaseHeight = Math.max(docHost.scrollHeight, 480);
+    applyDocxZoom();
+  } catch (err) {
+    showStatus(
+      `PPT 渲染失败：${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
 function applyDocxZoom() {
   const scaleBox = viewerContent.querySelector('.docx-scale-box') as HTMLElement | null;
   const docHost = viewerContent.querySelector('.docx-host') as HTMLElement | null;
@@ -1225,7 +1565,7 @@ viewerPane.addEventListener(
 
 // --- Double-click to toggle quick zoom ---
 viewerPane.addEventListener('dblclick', (e) => {
-  if (!currentDoc) return;
+  if (!currentDoc || annotateMode) return;
   const target = e.target as HTMLElement | null;
   if (target?.closest('button, input, a')) return;
   if (fitWidth || zoomScale < 1.35) {
@@ -1246,8 +1586,9 @@ let panStartScrollTop = 0;
 
 viewerPane.addEventListener('mousedown', (e) => {
   if (!currentDoc) return;
-  // Left button when scrollable or middle button anytime
   const isMiddle = e.button === 1;
+  // Disable left-button panning while in annotation mode so text selection / box drawing works cleanly
+  if (annotateMode && !isMiddle) return;
   const canScrollX = viewerPane.scrollWidth > viewerPane.clientWidth + 4;
   const canScrollY = viewerPane.scrollHeight > viewerPane.clientHeight + 4;
   if (!isMiddle && !(e.button === 0 && (canScrollX || canScrollY))) return;
@@ -1261,6 +1602,513 @@ viewerPane.addEventListener('mousedown', (e) => {
   viewerPane.classList.add('panning');
   if (isMiddle) e.preventDefault();
 });
+
+// --- Interactive Sidebar Annotation (Word text/paragraph & PDF region box) ---
+function openAnnoModal(draft: PendingAnnotationDraft) {
+  pendingDraft = draft;
+  const tagLabel =
+    draft.regionKind === 'blank'
+      ? ' · 空白区域（新增内容/排版）'
+      : draft.regionKind === 'shapes'
+        ? ' · 框选区域（美化/改排版）'
+        : '';
+  annoModalTitle.textContent = `✏️ 标注修改 · 第 ${draft.page} 页${tagLabel}`;
+  if (draft.quote) {
+    annoModalQuote.textContent = `「${draft.quote}」`;
+  } else if (draft.regionKind === 'blank' && draft.rectNorm) {
+    const r = draft.rectNorm;
+    annoModalQuote.textContent = `空白区域（位置 x=${(r.x * 100).toFixed(0)}%, y=${(r.y * 100).toFixed(0)}%, 宽=${(r.w * 100).toFixed(0)}%, 高=${(r.h * 100).toFixed(0)}%），可直接要求 AI 在此新增文本框、卡片、表格或美化元素`;
+  } else {
+    annoModalQuote.textContent = '（框选了页面区域，已记录精确位置供 AI 处理）';
+  }
+  if (draft.snapshotDataUrl) {
+    annoModalThumb.src = draft.snapshotDataUrl;
+    annoModalThumb.style.display = 'block';
+  } else {
+    annoModalThumb.style.display = 'none';
+    annoModalThumb.src = '';
+  }
+  annoModalInput.placeholder =
+    draft.regionKind === 'blank'
+      ? '输入你想在这个空白区域添加的内容或视觉元素（如：在这里添加一个3列核心数据卡片 / 插入总结对比表）...\n按 ⌘/Ctrl + Enter 立即发送'
+      : draft.regionKind === 'shapes'
+        ? '输入你想如何美化/调整这个区域（如：重新美化排版、改为双栏卡片、统一配色与对齐）...\n按 ⌘/Ctrl + Enter 立即发送'
+        : '输入你希望 AI 如何修改这里（如：精简表述 / 修正错别字 / 补充数据 / 改为分点列出）...\n按 ⌘/Ctrl + Enter 立即发送';
+  annoModalInput.value = '';
+  annoModalBackdrop.classList.add('open');
+  window.setTimeout(() => annoModalInput.focus(), 30);
+}
+
+function closeAnnoModal() {
+  pendingDraft = null;
+  annoModalBackdrop.classList.remove('open');
+}
+
+function commitDraftToItem(comment: string): AnnotationItem | null {
+  if (!pendingDraft) return null;
+  const id = nextAnnoId++;
+  let boxEl: HTMLElement | null = null;
+  if (pendingDraft.pageWrapEl && pendingDraft.rectNorm) {
+    boxEl = document.createElement('div');
+    boxEl.className = 'pdf-anno-box';
+    boxEl.style.left = `${pendingDraft.rectNorm.x * 100}%`;
+    boxEl.style.top = `${pendingDraft.rectNorm.y * 100}%`;
+    boxEl.style.width = `${pendingDraft.rectNorm.w * 100}%`;
+    boxEl.style.height = `${pendingDraft.rectNorm.h * 100}%`;
+    const badge = document.createElement('span');
+    badge.className = 'pdf-anno-badge';
+    badge.textContent = `#${id}`;
+    boxEl.appendChild(badge);
+    pendingDraft.pageWrapEl.appendChild(boxEl);
+  }
+  if (pendingDraft.targetEl) {
+    pendingDraft.targetEl.classList.add('docx-annotated-mark');
+  }
+  const item: AnnotationItem = {
+    id,
+    page: pendingDraft.page,
+    quote: pendingDraft.quote,
+    context: pendingDraft.context,
+    comment,
+    snapshotPath: pendingDraft.snapshotPath,
+    rectNorm: pendingDraft.rectNorm,
+    emuRect: pendingDraft.emuRect,
+    regionKind: pendingDraft.regionKind,
+    targetEl: pendingDraft.targetEl,
+    boxEl,
+  };
+  return item;
+}
+
+async function sendAnnotationsToAi(items: AnnotationItem[]) {
+  if (!currentDoc?.path || !canSendMessage || !items.length) return;
+  const lines: string[] = [
+    '[Doc Viewer 修改指令]',
+    `目标文件：${currentDoc.path}`,
+    `文件类型：.${currentDoc.ext}`,
+    '',
+    '请直接按以下在侧边栏标注的位置和要求修改该本地文件（保留原有排版样式），修改完成后回复修改摘要：',
+    '',
+  ];
+
+  items.forEach((item, idx) => {
+    lines.push(`### 修改 ${idx + 1}（第 ${item.page} 页）`);
+    if (item.regionKind === 'blank') {
+      lines.push('- **区域类型**：幻灯片空白区域（请在此区域坐标内新增内容/视觉卡片/元素）');
+    } else if (item.regionKind === 'shapes') {
+      lines.push('- **区域类型**：幻灯片框选区域（请美化排版或调整框内元素）');
+    }
+    if (item.quote) {
+      lines.push(`- **定位原文**：${item.quote}`);
+    }
+    if (item.context && item.context !== item.quote) {
+      lines.push(`- **所在段落/框内元素上下文**：${item.context}`);
+    }
+    if (item.snapshotPath) {
+      lines.push(`- **框选区域截图**：${item.snapshotPath}`);
+    }
+    if (item.rectNorm) {
+      const r = item.rectNorm;
+      lines.push(
+        `- **页面归一化坐标**：x=${(r.x * 100).toFixed(1)}%, y=${(r.y * 100).toFixed(1)}%, w=${(r.w * 100).toFixed(1)}%, h=${(r.h * 100).toFixed(1)}%`,
+      );
+    }
+    if (item.emuRect) {
+      const e = item.emuRect;
+      lines.push(
+        `- **PPT 精确 EMU 坐标**：x=${e.x}, y=${e.y}, cx=${e.cx}, cy=${e.cy}（画布总尺寸：${e.slideCx} × ${e.slideCy} EMU）`,
+      );
+    }
+    lines.push(`- **修改要求**：${item.comment}`);
+    lines.push('');
+  });
+
+  const prompt = lines.join('\n');
+  try {
+    if (isSidecarMode && window.sidecar?.agent) {
+      await window.sidecar.agent.sendMessage(prompt);
+    } else {
+      await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: prompt }],
+      });
+    }
+    showStatusNotice(`🚀 已发送 ${items.length} 处修改指令给 AI，文档保存后将自动刷新`);
+  } catch (err) {
+    alert(`发送修改指令失败：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// Word (.docx) click or drag-select annotation handler
+viewerContent.addEventListener('mouseup', (e) => {
+  if (!annotateMode || currentDoc?.ext !== 'docx') return;
+  if ((e.target as HTMLElement | null)?.closest('button, input, a, summary')) return;
+
+  const target = e.target as HTMLElement | null;
+  const section = target?.closest('section.docx') as HTMLElement | null;
+  if (!section) return;
+  const page = Number(section.dataset.page || '1');
+
+  const sel = window.getSelection();
+  const selectedText = sel ? sel.toString().trim() : '';
+  const block = (target?.closest('p, td, th, li, h1, h2, h3, h4, h5, h6') ||
+    (sel?.anchorNode instanceof Element
+      ? sel.anchorNode.closest('p, td, th, li')
+      : sel?.anchorNode?.parentElement?.closest('p, td, th, li'))) as HTMLElement | null;
+
+  const blockText = block?.innerText?.trim() || '';
+  const quote = selectedText || blockText;
+  if (!quote) return;
+
+  const clippedQuote = quote.length > 500 ? `${quote.slice(0, 500)}...` : quote;
+  const clippedContext =
+    blockText && blockText !== quote
+      ? blockText.length > 600
+        ? `${blockText.slice(0, 600)}...`
+        : blockText
+      : undefined;
+
+  if (sel) sel.removeAllRanges();
+  openAnnoModal({
+    page,
+    quote: clippedQuote,
+    context: clippedContext,
+    targetEl: block,
+  });
+});
+
+// PPTX region-box drag selection (blank area OR multi-shape beautify) + click-to-edit text box
+let pptxDragState: {
+  slideEl: HTMLElement;
+  pageNum: number;
+  startClientX: number;
+  startClientY: number;
+  startNormX: number;
+  startNormY: number;
+  drawEl: HTMLDivElement;
+  downTarget: HTMLElement | null;
+} | null = null;
+
+viewerContent.addEventListener('mousedown', (e) => {
+  if (!annotateMode || currentDoc?.ext !== 'pptx' || e.button !== 0) return;
+  if ((e.target as HTMLElement | null)?.closest('button, input, a, summary, .pptx-notes')) return;
+  const slideEl = (e.target as HTMLElement | null)?.closest('section.pptx-slide') as HTMLElement | null;
+  if (!slideEl) return;
+  e.preventDefault();
+
+  const rect = slideEl.getBoundingClientRect();
+  const startNormX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const startNormY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+  const drawEl = document.createElement('div');
+  drawEl.className = 'pdf-draw-rect';
+  drawEl.style.left = `${startNormX * 100}%`;
+  drawEl.style.top = `${startNormY * 100}%`;
+  drawEl.style.width = '0%';
+  drawEl.style.height = '0%';
+  slideEl.appendChild(drawEl);
+
+  pptxDragState = {
+    slideEl,
+    pageNum: Number(slideEl.dataset.page || '1'),
+    startClientX: e.clientX,
+    startClientY: e.clientY,
+    startNormX,
+    startNormY,
+    drawEl,
+    downTarget: e.target as HTMLElement | null,
+  };
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (!pptxDragState) return;
+  const rect = pptxDragState.slideEl.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const curNormX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const curNormY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+  const left = Math.min(pptxDragState.startNormX, curNormX);
+  const top = Math.min(pptxDragState.startNormY, curNormY);
+  const w = Math.abs(curNormX - pptxDragState.startNormX);
+  const h = Math.abs(curNormY - pptxDragState.startNormY);
+  pptxDragState.drawEl.style.left = `${left * 100}%`;
+  pptxDragState.drawEl.style.top = `${top * 100}%`;
+  pptxDragState.drawEl.style.width = `${w * 100}%`;
+  pptxDragState.drawEl.style.height = `${h * 100}%`;
+});
+
+window.addEventListener('mouseup', (e) => {
+  if (!pptxDragState) return;
+  const state = pptxDragState;
+  pptxDragState = null;
+  state.drawEl.remove();
+
+  const dx = Math.abs(e.clientX - state.startClientX);
+  const dy = Math.abs(e.clientY - state.startClientY);
+
+  // Small click (< 10px drag) -> select clicked text box / table cell directly
+  if (dx < 10 && dy < 10) {
+    const block = state.downTarget?.closest('p, td, th, .pptx-shape') as HTMLElement | null;
+    const text = block?.innerText?.trim() || '';
+    if (!text) return;
+    const shapeName =
+      block?.dataset?.shape || state.downTarget?.closest<HTMLElement>('[data-shape]')?.dataset?.shape;
+    openAnnoModal({
+      page: state.pageNum,
+      quote: text.length > 500 ? `${text.slice(0, 500)}...` : text,
+      context: shapeName ? `[形状/区域: ${shapeName}]` : undefined,
+      targetEl: block,
+    });
+    return;
+  }
+
+  // Region box drag selection on PPTX slide (works on blank areas AND across multiple shapes!)
+  const slideRect = state.slideEl.getBoundingClientRect();
+  if (slideRect.width <= 0 || slideRect.height <= 0) return;
+
+  const endNormX = Math.max(0, Math.min(1, (e.clientX - slideRect.left) / slideRect.width));
+  const endNormY = Math.max(0, Math.min(1, (e.clientY - slideRect.top) / slideRect.height));
+  const x = Math.min(state.startNormX, endNormX);
+  const y = Math.min(state.startNormY, endNormY);
+  const w = Math.abs(endNormX - state.startNormX);
+  const h = Math.abs(endNormY - state.startNormY);
+  if (w < 0.015 || h < 0.015) return;
+
+  const selLeft = slideRect.left + x * slideRect.width;
+  const selTop = slideRect.top + y * slideRect.height;
+  const selRight = selLeft + w * slideRect.width;
+  const selBottom = selTop + h * slideRect.height;
+
+  const shapes = Array.from(state.slideEl.querySelectorAll('.pptx-shape')) as HTMLElement[];
+  const hitDescriptions: string[] = [];
+  const hitTexts: string[] = [];
+  for (const sh of shapes) {
+    const sr = sh.getBoundingClientRect();
+    const intersects = sr.right >= selLeft && sr.left <= selRight && sr.bottom >= selTop && sr.top <= selBottom;
+    if (!intersects) continue;
+    const name = sh.dataset.shape || '元素';
+    const txt = sh.innerText?.replace(/\s+/g, ' ').trim() || '';
+    hitDescriptions.push(txt ? `[${name}] ${txt.slice(0, 120)}` : `[${name}] (无文字图形)`);
+    if (txt) hitTexts.push(txt);
+  }
+
+  const EMU_PER_PX = 9525;
+  const slideCx = Math.round(pptxSlideWidthPx * EMU_PER_PX);
+  const slideCy = Math.round(pptxSlideHeightPx * EMU_PER_PX);
+  const emuRect = {
+    x: Math.round(x * slideCx),
+    y: Math.round(y * slideCy),
+    cx: Math.round(w * slideCx),
+    cy: Math.round(h * slideCy),
+    slideCx,
+    slideCy,
+  };
+
+  const regionKind: 'blank' | 'shapes' = hitDescriptions.length > 0 ? 'shapes' : 'blank';
+  const combinedQuote = hitTexts.join(' / ').slice(0, 450);
+
+  openAnnoModal({
+    page: state.pageNum,
+    quote: combinedQuote,
+    context: hitDescriptions.length ? hitDescriptions.join(' ; ').slice(0, 700) : undefined,
+    rectNorm: { x, y, w, h },
+    emuRect,
+    regionKind,
+    pageWrapEl: state.slideEl,
+  });
+});
+
+// PDF region-box drag selection + text extraction + snapshot crop
+let pdfDragState: {
+  pageWrap: HTMLElement;
+  pageNum: number;
+  startX: number;
+  startY: number;
+  drawEl: HTMLDivElement;
+} | null = null;
+
+viewerContent.addEventListener('mousedown', (e) => {
+  if (!annotateMode || currentDoc?.ext !== 'pdf' || e.button !== 0) return;
+  const pageWrap = (e.target as HTMLElement | null)?.closest('.pdf-page-wrap') as HTMLElement | null;
+  if (!pageWrap) return;
+  e.preventDefault();
+  const rect = pageWrap.getBoundingClientRect();
+  const startX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+  const startY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+  const drawEl = document.createElement('div');
+  drawEl.className = 'pdf-draw-rect';
+  drawEl.style.left = `${startX}px`;
+  drawEl.style.top = `${startY}px`;
+  drawEl.style.width = '0px';
+  drawEl.style.height = '0px';
+  pageWrap.appendChild(drawEl);
+  pdfDragState = {
+    pageWrap,
+    pageNum: Number(pageWrap.dataset.page || '1'),
+    startX,
+    startY,
+    drawEl,
+  };
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (!pdfDragState) return;
+  const rect = pdfDragState.pageWrap.getBoundingClientRect();
+  const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+  const curY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+  const left = Math.min(pdfDragState.startX, curX);
+  const top = Math.min(pdfDragState.startY, curY);
+  const w = Math.abs(curX - pdfDragState.startX);
+  const h = Math.abs(curY - pdfDragState.startY);
+  pdfDragState.drawEl.style.left = `${left}px`;
+  pdfDragState.drawEl.style.top = `${top}px`;
+  pdfDragState.drawEl.style.width = `${w}px`;
+  pdfDragState.drawEl.style.height = `${h}px`;
+});
+
+window.addEventListener('mouseup', async (e) => {
+  if (!pdfDragState) return;
+  const state = pdfDragState;
+  pdfDragState = null;
+
+  const rect = state.pageWrap.getBoundingClientRect();
+  const endX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+  const endY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+  const left = Math.min(state.startX, endX);
+  const top = Math.min(state.startY, endY);
+  const w = Math.abs(endX - state.startX);
+  const h = Math.abs(endY - state.startY);
+  state.drawEl.remove();
+
+  if (w < 12 || h < 12 || rect.width <= 0 || rect.height <= 0) return;
+
+  const rectNorm = {
+    x: left / rect.width,
+    y: top / rect.height,
+    w: w / rect.width,
+    h: h / rect.height,
+  };
+
+  // 1. Extract text inside the drawn rectangle using PDF.js textContent
+  let extractedText = '';
+  if (pdfDoc) {
+    try {
+      const page = await pdfDoc.getPage(state.pageNum);
+      const vp = page.getViewport({ scale: 1 });
+      const tc = await page.getTextContent();
+      const selLeft = rectNorm.x * vp.width;
+      const selTop = rectNorm.y * vp.height;
+      const selRight = (rectNorm.x + rectNorm.w) * vp.width;
+      const selBottom = (rectNorm.y + rectNorm.h) * vp.height;
+
+      const parts: string[] = [];
+      for (const rawItem of tc.items) {
+        const item = rawItem as { str?: string; transform?: number[]; width?: number; height?: number };
+        if (!item.str || !item.transform) continue;
+        const [vx, vy] = vp.convertToViewportPoint(item.transform[4], item.transform[5]);
+        const iw = item.width || 8;
+        const ih = Math.abs(item.height || item.transform[3] || 10);
+        const ix1 = vx;
+        const iy1 = vy - ih;
+        const ix2 = vx + iw;
+        const iy2 = vy + 2;
+        const intersects = ix2 >= selLeft && ix1 <= selRight && iy2 >= selTop && iy1 <= selBottom;
+        if (intersects) parts.push(item.str);
+      }
+      extractedText = parts.join(' ').replace(/\s+/g, ' ').trim();
+    } catch {
+      // fallback to visual snapshot only
+    }
+  }
+
+  // 2. Crop exact canvas region to PNG snapshot so AI can also see visual/scanned content
+  let snapshotDataUrl: string | undefined;
+  let snapshotPath: string | undefined;
+  const srcCanvas = state.pageWrap.querySelector('canvas');
+  if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
+    try {
+      const sx = Math.max(0, Math.floor(rectNorm.x * srcCanvas.width));
+      const sy = Math.max(0, Math.floor(rectNorm.y * srcCanvas.height));
+      const sw = Math.max(1, Math.min(srcCanvas.width - sx, Math.ceil(rectNorm.w * srcCanvas.width)));
+      const sh = Math.max(1, Math.min(srcCanvas.height - sy, Math.ceil(rectNorm.h * srcCanvas.height)));
+      const crop = document.createElement('canvas');
+      crop.width = sw;
+      crop.height = sh;
+      const cctx = crop.getContext('2d');
+      if (cctx) {
+        cctx.fillStyle = '#ffffff';
+        cctx.fillRect(0, 0, sw, sh);
+        cctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+        snapshotDataUrl = crop.toDataURL('image/png');
+        if (backendReady) {
+          const saved = await callBackend<{ path: string }>('app_save_snapshot', {
+            pngDataUrl: snapshotDataUrl,
+          });
+          snapshotPath = saved.path;
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  openAnnoModal({
+    page: state.pageNum,
+    quote: extractedText.slice(0, 500),
+    snapshotDataUrl,
+    snapshotPath,
+    rectNorm,
+    pageWrapEl: state.pageWrap,
+  });
+});
+
+btnAnnoCancelX.onclick = closeAnnoModal;
+btnAnnoCancel.onclick = closeAnnoModal;
+annoModalBackdrop.onclick = (e) => {
+  if (e.target === annoModalBackdrop) closeAnnoModal();
+};
+
+btnAnnoQueue.onclick = () => {
+  const comment = annoModalInput.value.trim();
+  if (!comment) {
+    annoModalInput.focus();
+    return;
+  }
+  const item = commitDraftToItem(comment);
+  if (item) {
+    annotations.push(item);
+    updateAnnotationBar();
+  }
+  closeAnnoModal();
+};
+
+btnAnnoSendNow.onclick = async () => {
+  const comment = annoModalInput.value.trim();
+  if (!comment) {
+    annoModalInput.focus();
+    return;
+  }
+  const item = commitDraftToItem(comment);
+  closeAnnoModal();
+  if (item) {
+    const batch = [...annotations, item];
+    clearAnnotations();
+    await sendAnnotationsToAi(batch);
+  }
+};
+
+annoModalInput.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault();
+    btnAnnoSendNow.click();
+  }
+});
+
+btnAnnoClear.onclick = clearAnnotations;
+btnAnnoSendAll.onclick = async () => {
+  if (!annotations.length) return;
+  const batch = [...annotations];
+  clearAnnotations();
+  await sendAnnotationsToAi(batch);
+};
 
 window.addEventListener('mousemove', (e) => {
   if (!isPanning) return;
@@ -1315,6 +2163,19 @@ btnWheelZoom.onclick = () => {
   updateZoomControls();
 };
 
+btnAnnotate.onclick = () => {
+  if (!currentDoc) return;
+  annotateMode = !annotateMode;
+  updatePanCursor();
+  updateAnnotationBar();
+};
+
+btnReload.onclick = async () => {
+  if (!currentDoc?.path) return;
+  await loadFileFromServer(currentDoc.path, { preserveScroll: true });
+  showStatusNotice('✅ 已重新加载文档');
+};
+
 btnHideHint.onclick = () => {
   hintDismissed = true;
   statusBar.style.display = 'none';
@@ -1341,7 +2202,13 @@ pathForm.onsubmit = (e) => {
   const raw = pathInput.value.trim();
   if (!raw) return;
   const lower = raw.toLowerCase();
-  if (lower.endsWith('.pdf') || lower.endsWith('.docx') || lower.endsWith('.doc')) {
+  if (
+    lower.endsWith('.pdf') ||
+    lower.endsWith('.docx') ||
+    lower.endsWith('.doc') ||
+    lower.endsWith('.pptx') ||
+    lower.endsWith('.ppt')
+  ) {
     void loadFileFromServer(raw);
   } else {
     void loadDirectory(raw);
@@ -1463,7 +2330,7 @@ window.addEventListener('resize', () => {
   window.clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(() => {
     if (currentDoc?.ext === 'pdf') void layoutPdfPages();
-    else if (currentDoc?.ext === 'docx') applyDocxZoom();
+    else if (currentDoc?.ext === 'docx' || currentDoc?.ext === 'pptx') applyDocxZoom();
   }, 180);
 });
 
@@ -1471,9 +2338,16 @@ window.addEventListener('resize', () => {
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeOpenExtMenu();
+    closeAnnoModal();
     return;
   }
-  if (document.activeElement === pathInput || document.activeElement === pageInput) return;
+  if (
+    document.activeElement === pathInput ||
+    document.activeElement === pageInput ||
+    document.activeElement === annoModalInput
+  ) {
+    return;
+  }
   if (pdfPageCount > 0) {
     if (e.key === 'ArrowLeft' || e.key === 'PageUp') scrollToPdfPage(pdfCurrentPage - 1);
     else if (e.key === 'ArrowRight' || e.key === 'PageDown') scrollToPdfPage(pdfCurrentPage + 1);

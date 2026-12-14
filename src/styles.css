@@ -143,6 +143,11 @@ body.inline-mode #root {
   color: #2563eb;
 }
 
+.badge-pptx {
+  background: rgba(234, 88, 12, 0.14);
+  color: #ea580c;
+}
+
 :root[data-theme="dark"] .badge-pdf {
   background: rgba(239, 68, 68, 0.22);
   color: #f87171;
@@ -151,6 +156,11 @@ body.inline-mode #root {
 :root[data-theme="dark"] .badge-docx {
   background: rgba(59, 130, 246, 0.22);
   color: #60a5fa;
+}
+
+:root[data-theme="dark"] .badge-pptx {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fb923c;
 }
 
 .btn {
@@ -668,6 +678,101 @@ body.inline-mode #root {
   color: #111111 !important;
 }
 
+/* PowerPoint (PPTX) Slides */
+.pptx-wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.pptx-slide-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.pptx-slide {
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.22);
+  border-radius: 4px;
+  font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+.pptx-group {
+  position: absolute;
+}
+
+.pptx-shape {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: visible;
+}
+
+.pptx-txbody {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.pptx-p {
+  margin: 0 0 3px 0;
+  line-height: 1.35;
+}
+
+.pptx-img {
+  position: absolute;
+  object-fit: fill;
+  pointer-events: none;
+}
+
+.pptx-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.pptx-table td {
+  border: 1px solid rgba(100, 116, 139, 0.35);
+  padding: 4px 6px;
+  vertical-align: middle;
+}
+
+.pptx-notes {
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.pptx-notes summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.pptx-notes-body {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.viewer-pane.annotate-docx .pptx-slide .pptx-p:hover,
+.viewer-pane.annotate-docx .pptx-slide td:hover {
+  outline: 1.5px dashed #2563eb;
+  outline-offset: 2px;
+  background: rgba(37, 99, 235, 0.08);
+  cursor: pointer;
+}
+
 /* Status / Loading / Error overlay */
 .status-banner {
   padding: 24px 16px;
@@ -722,4 +827,259 @@ body.inline-mode #root {
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
   font-weight: 600;
   font-size: 14px;
+}
+
+/* Annotation Bar & Queued Comments */
+.anno-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--accent-bg);
+  border-bottom: 1px solid var(--border-primary);
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.anno-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.anno-bar-guide {
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.anno-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 128px;
+  overflow-y: auto;
+}
+
+.anno-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.anno-item:hover {
+  border-color: var(--accent);
+}
+
+.anno-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.anno-item-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.anno-item-quote {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.anno-item-comment {
+  font-size: 12px;
+  color: var(--text-primary);
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.anno-item-del {
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.anno-item-del:hover {
+  color: var(--danger);
+  background: var(--bg-hover);
+}
+
+/* Annotation interactive states on Word & PDF */
+.viewer-pane.annotate-docx {
+  cursor: text !important;
+}
+
+.viewer-pane.annotate-docx .docx-host section.docx p:hover,
+.viewer-pane.annotate-docx .docx-host section.docx td:hover,
+.viewer-pane.annotate-docx .docx-host section.docx th:hover,
+.viewer-pane.annotate-docx .docx-host section.docx li:hover {
+  outline: 1.5px dashed #2563eb;
+  outline-offset: 2px;
+  background: rgba(37, 99, 235, 0.06);
+  cursor: pointer;
+}
+
+.docx-annotated-mark {
+  background: rgba(250, 204, 21, 0.28) !important;
+  outline: 1.5px solid rgba(234, 179, 8, 0.85) !important;
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+.viewer-pane.annotate-pdf {
+  cursor: default !important;
+}
+
+.viewer-pane.annotate-pdf .pdf-page-wrap,
+.viewer-pane.annotate-pptx .pptx-slide {
+  cursor: crosshair;
+  user-select: none;
+}
+
+.viewer-pane.annotate-pptx .pptx-slide .pptx-shape:hover {
+  outline: 1.5px dashed rgba(37, 99, 235, 0.7);
+  outline-offset: 2px;
+}
+
+.pdf-draw-rect {
+  position: absolute;
+  border: 2px dashed #2563eb;
+  background: rgba(37, 99, 235, 0.16);
+  pointer-events: none;
+  z-index: 12;
+}
+
+.pdf-anno-box {
+  position: absolute;
+  border: 2px solid #f59e0b;
+  background: rgba(250, 204, 21, 0.22);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 11;
+}
+
+.pdf-anno-badge {
+  position: absolute;
+  top: -10px;
+  left: -2px;
+  background: #f59e0b;
+  color: #111827;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 16px;
+}
+
+/* Annotation Comment Modal */
+.anno-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 300;
+}
+
+.anno-modal-backdrop.open {
+  display: flex;
+}
+
+.anno-modal {
+  width: 100%;
+  max-width: 420px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.anno-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.anno-modal-quote {
+  background: var(--bg-secondary);
+  border-left: 3px solid var(--accent);
+  padding: 6px 9px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  max-height: 82px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.anno-modal-thumb {
+  max-width: 100%;
+  max-height: 110px;
+  object-fit: contain;
+  border-radius: 5px;
+  border: 1px solid var(--border-primary);
+  background: #ffffff;
+  align-self: flex-start;
+}
+
+.anno-modal-input {
+  width: 100%;
+  min-height: 74px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.anno-modal-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.anno-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
 }
