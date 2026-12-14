@@ -28953,6 +28953,32 @@ async function openExternalFile(rawPath) {
   });
   return path.basename(resolved);
 }
+async function revealInFileManager(rawPath) {
+  const resolved = expandPath(rawPath);
+  await fs.access(resolved);
+  const st = await fs.stat(resolved);
+  if (st.isFile()) {
+    const ext = path.extname(resolved).toLowerCase();
+    if (!SUPPORTED_EXTS.has(ext) && ext !== ".doc") {
+      throw new Error("\u4EC5\u5141\u8BB8\u5B9A\u4F4D .pdf / .docx / .doc \u6587\u4EF6");
+    }
+  }
+  if (process.platform === "darwin") {
+    await new Promise((resolve, reject) => {
+      execFile("open", ["-R", resolved], (err) => err ? reject(err) : resolve());
+    });
+  } else if (process.platform === "win32") {
+    await new Promise((resolve, reject) => {
+      execFile("explorer.exe", [`/select,${resolved}`], (err) => err ? reject(err) : resolve());
+    });
+  } else {
+    const targetDir = st.isDirectory() ? resolved : path.dirname(resolved);
+    await new Promise((resolve, reject) => {
+      execFile("xdg-open", [targetDir], (err) => err ? reject(err) : resolve());
+    });
+  }
+  return resolved;
+}
 
 // src/server.ts
 var __filename = fileURLToPath(import.meta.url);
@@ -29257,6 +29283,34 @@ server.registerTool(
       return {
         content: [{ type: "text", text: `\u5DF2\u4F7F\u7528\u7CFB\u7EDF\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00 ${name}` }],
         structuredContent: { ok: true }
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  }
+);
+server.registerTool(
+  "app_reveal_in_finder",
+  {
+    description: "Reveal a local .pdf or .docx file in Finder / Explorer.",
+    inputSchema: {
+      path: external_exports.string().describe("Path to the file or directory to reveal")
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"]
+      }
+    }
+  },
+  async ({ path: rawPath }) => {
+    try {
+      const resolved = await revealInFileManager(rawPath);
+      return {
+        content: [{ type: "text", text: `\u5DF2\u5728\u8BBF\u8FBE\u4E2D\u5B9A\u4F4D ${path2.basename(resolved)}` }],
+        structuredContent: { ok: true, path: resolved }
       };
     } catch (err) {
       return {

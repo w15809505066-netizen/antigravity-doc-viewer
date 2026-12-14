@@ -21,6 +21,7 @@ import {
   readFileChunk,
   readRecentFiles,
   recordRecentFile,
+  revealInFileManager,
 } from './fs-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -367,6 +368,36 @@ server.registerTool(
       return {
         content: [{ type: 'text', text: `已使用系统默认应用打开 ${name}` }],
         structuredContent: { ok: true },
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  },
+);
+
+// 8. App-only tool: reveal file in OS file manager (Finder / Explorer)
+server.registerTool(
+  'app_reveal_in_finder',
+  {
+    description: 'Reveal a local .pdf or .docx file in Finder / Explorer.',
+    inputSchema: {
+      path: z.string().describe('Path to the file or directory to reveal'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ path: rawPath }) => {
+    try {
+      const resolved = await revealInFileManager(rawPath);
+      return {
+        content: [{ type: 'text', text: `已在访达中定位 ${path.basename(resolved)}` }],
+        structuredContent: { ok: true, path: resolved },
       };
     } catch (err) {
       return {

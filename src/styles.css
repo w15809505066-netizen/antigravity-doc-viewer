@@ -424,6 +424,34 @@ body.inline-mode #root {
   text-overflow: ellipsis;
 }
 
+.file-reveal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.65;
+  transition: opacity 0.12s, background 0.12s, border-color 0.12s;
+}
+
+.file-item:hover .file-reveal-btn {
+  opacity: 1;
+}
+
+.file-reveal-btn:hover {
+  opacity: 1;
+  background: var(--bg-primary);
+  border-color: var(--border-primary);
+  color: var(--accent);
+}
+
 .empty-hint {
   padding: 16px 8px;
   text-align: center;

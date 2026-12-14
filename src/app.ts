@@ -149,6 +149,7 @@ root.innerHTML = `
       </div>
       <div class="toolbar-group">
         <button id="btn-pick-file" class="btn" title="从本地选择 PDF 或 Word 文件">打开文件</button>
+        <button id="btn-reveal-loc" class="btn" style="display:none" title="在访达 / 文件管理器中查看文件所在位置">📍 所在位置</button>
         <button id="btn-open-ext" class="btn" style="display:none" title="使用系统默认应用打开">系统打开</button>
         <button id="btn-ask-ai" class="btn btn-primary" style="display:none" title="发送此文档给 AI 总结或分析">发给 AI</button>
       </div>
@@ -235,6 +236,7 @@ const btnFit = document.getElementById('btn-fit') as HTMLButtonElement;
 const btnWheelZoom = document.getElementById('btn-wheel-zoom') as HTMLButtonElement;
 const zoomLabel = document.getElementById('zoom-label') as HTMLSpanElement;
 const btnPickFile = document.getElementById('btn-pick-file') as HTMLButtonElement;
+const btnRevealLoc = document.getElementById('btn-reveal-loc') as HTMLButtonElement;
 const btnOpenExt = document.getElementById('btn-open-ext') as HTMLButtonElement;
 const btnAskAi = document.getElementById('btn-ask-ai') as HTMLButtonElement;
 const fileInput = document.getElementById('file-input') as HTMLInputElement;
@@ -316,6 +318,7 @@ function updateLayout() {
     pdfControls.style.display = 'none';
     zoomControls.style.display = 'none';
     zoomHint.style.display = 'none';
+    btnRevealLoc.style.display = 'none';
     btnOpenExt.style.display = 'none';
     btnAskAi.style.display = 'none';
     docBadge.style.display = 'none';
@@ -344,6 +347,7 @@ function updateLayout() {
   controlsBar.style.display = 'flex';
   pdfControls.style.display = currentDoc.ext === 'pdf' ? 'flex' : 'none';
   zoomControls.style.display = 'flex';
+  btnRevealLoc.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
   btnOpenExt.style.display = currentDoc.path && backendReady ? 'inline-flex' : 'none';
   btnAskAi.style.display = currentDoc.path && canSendMessage ? 'inline-flex' : 'none';
   updateZoomControls();
@@ -388,6 +392,28 @@ function renderQuickDirs() {
   }
 }
 
+async function revealFileLocation(filePath: string) {
+  if (!backendReady || !filePath) return;
+  try {
+    await callBackend('app_reveal_in_finder', { path: filePath });
+  } catch (err) {
+    alert(`无法定位文件位置：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function createRevealButton(filePath: string): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'file-reveal-btn';
+  btn.textContent = '📍';
+  btn.title = '在访达 / 文件管理器中查看所在位置';
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    void revealFileLocation(filePath);
+  };
+  return btn;
+}
+
 function renderConvFiles() {
   if (!convFiles.length) {
     convSection.style.display = 'none';
@@ -409,6 +435,7 @@ function renderConvFiles() {
     `;
     (el.querySelector('.file-name') as HTMLElement).textContent = item.name;
     (el.querySelector('.file-sub') as HTMLElement).textContent = `${sourceLabel(item.source)} · ${formatSize(item.size)}`;
+    el.appendChild(createRevealButton(item.path));
     el.title = item.path;
     el.onclick = () => loadFileFromServer(item.path);
     convListEl.appendChild(el);
@@ -448,6 +475,7 @@ function renderRecentFiles() {
     `;
     (el.querySelector('.file-name') as HTMLElement).textContent = item.name;
     (el.querySelector('.file-sub') as HTMLElement).textContent = item.path;
+    el.appendChild(createRevealButton(item.path));
     el.onclick = () => loadFileFromServer(item.path);
     recentListEl.appendChild(el);
   }
@@ -481,6 +509,7 @@ function renderDirEntries() {
     (el.querySelector('.file-sub') as HTMLElement).textContent = entry.isDir
       ? '文件夹'
       : `${(entry.ext || '').toUpperCase()} · ${formatSize(entry.size)}`;
+    el.appendChild(createRevealButton(entry.path));
     el.onclick = () => {
       if (entry.isDir) {
         loadDirectory(entry.path);
@@ -1090,6 +1119,10 @@ pathForm.onsubmit = (e) => {
   } else {
     void loadDirectory(raw);
   }
+};
+
+btnRevealLoc.onclick = () => {
+  if (currentDoc?.path) void revealFileLocation(currentDoc.path);
 };
 
 btnOpenExt.onclick = async () => {

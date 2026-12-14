@@ -166,6 +166,32 @@ async function openExternalFile(rawPath) {
   });
   return path.basename(resolved);
 }
+async function revealInFileManager(rawPath) {
+  const resolved = expandPath(rawPath);
+  await fs.access(resolved);
+  const st = await fs.stat(resolved);
+  if (st.isFile()) {
+    const ext = path.extname(resolved).toLowerCase();
+    if (!SUPPORTED_EXTS.has(ext) && ext !== ".doc") {
+      throw new Error("\u4EC5\u5141\u8BB8\u5B9A\u4F4D .pdf / .docx / .doc \u6587\u4EF6");
+    }
+  }
+  if (process.platform === "darwin") {
+    await new Promise((resolve, reject) => {
+      execFile("open", ["-R", resolved], (err) => err ? reject(err) : resolve());
+    });
+  } else if (process.platform === "win32") {
+    await new Promise((resolve, reject) => {
+      execFile("explorer.exe", [`/select,${resolved}`], (err) => err ? reject(err) : resolve());
+    });
+  } else {
+    const targetDir = st.isDirectory() ? resolved : path.dirname(resolved);
+    await new Promise((resolve, reject) => {
+      execFile("xdg-open", [targetDir], (err) => err ? reject(err) : resolve());
+    });
+  }
+  return resolved;
+}
 async function scanDirForDocs(dir, source, out, depth = 0) {
   if (depth > 3) return;
   try {
@@ -306,6 +332,10 @@ async function main() {
   app.api("/api/app_open_external", async (data) => {
     await openExternalFile(data.path);
     return { ok: true };
+  });
+  app.api("/api/app_reveal_in_finder", async (data) => {
+    const resolved = await revealInFileManager(data.path);
+    return { ok: true, path: resolved };
   });
   app.api("/api/app_conversation_files", async (data) => {
     const convId = data?.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || "";

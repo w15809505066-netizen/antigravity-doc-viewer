@@ -203,6 +203,33 @@ export async function openExternalFile(rawPath: string): Promise<string> {
   return path.basename(resolved);
 }
 
+export async function revealInFileManager(rawPath: string): Promise<string> {
+  const resolved = expandPath(rawPath);
+  await fs.access(resolved);
+  const st = await fs.stat(resolved);
+  if (st.isFile()) {
+    const ext = path.extname(resolved).toLowerCase();
+    if (!SUPPORTED_EXTS.has(ext) && ext !== '.doc') {
+      throw new Error('仅允许定位 .pdf / .docx / .doc 文件');
+    }
+  }
+  if (process.platform === 'darwin') {
+    await new Promise<void>((resolve, reject) => {
+      execFile('open', ['-R', resolved], (err) => (err ? reject(err) : resolve()));
+    });
+  } else if (process.platform === 'win32') {
+    await new Promise<void>((resolve, reject) => {
+      execFile('explorer.exe', [`/select,${resolved}`], (err) => (err ? reject(err) : resolve()));
+    });
+  } else {
+    const targetDir = st.isDirectory() ? resolved : path.dirname(resolved);
+    await new Promise<void>((resolve, reject) => {
+      execFile('xdg-open', [targetDir], (err) => (err ? reject(err) : resolve()));
+    });
+  }
+  return resolved;
+}
+
 export interface ConversationDoc {
   path: string;
   name: string;

@@ -23,7 +23,7 @@ A lightweight, offline-first **Google Antigravity 2.0** plugin (MCP App + Sideca
 - **Drag-and-Drop, File Browser & Theme Sync / 拖拽打开、目录浏览与自动深浅色适配**
   - Drag and drop local `.pdf` / `.docx` files straight into the viewer.
   - Automatic light/dark theme luminance detection for crisp readability across all Antigravity themes.
-  - Chunked file streaming for large PDFs, recent files history, one-click open in OS default app, and one-click "发给 AI" (Send to AI).
+  - Chunked file streaming for large PDFs, recent files history, one-click **Reveal in Finder / Explorer (📍 所在位置)**, one-click open in OS default app, and one-click "发给 AI" (Send to AI).
 
 ---
 

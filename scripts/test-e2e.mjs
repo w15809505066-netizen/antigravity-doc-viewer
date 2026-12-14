@@ -100,7 +100,7 @@ async function run() {
     assert.equal(inlineTool._meta?.ui?.resourceUri, 'ui://doc-viewer/app.html');
     assert.equal(inlineTool._meta?.['com.google.antigravity/ui'], undefined, 'inline tool must not declare aux_pane');
 
-    for (const appToolName of ['app_read_file_chunk', 'app_list_dir', 'app_get_recent', 'app_open_external']) {
+    for (const appToolName of ['app_read_file_chunk', 'app_list_dir', 'app_get_recent', 'app_open_external', 'app_reveal_in_finder']) {
       const t = toolsRes.tools.find((x) => x.name === appToolName);
       assert.ok(t, `${appToolName} missing`);
       assert.deepEqual(t._meta?.ui?.visibility, ['app'], `${appToolName} must be app-only`);

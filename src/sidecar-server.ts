@@ -10,6 +10,7 @@ import {
   openExternalFile,
   readFileChunk,
   readRecentFiles,
+  revealInFileManager,
 } from './fs-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -80,6 +81,11 @@ async function main() {
   app.api('/api/app_open_external', async (data: { path: string }) => {
     await openExternalFile(data.path);
     return { ok: true };
+  });
+
+  app.api('/api/app_reveal_in_finder', async (data: { path: string }) => {
+    const resolved = await revealInFileManager(data.path);
+    return { ok: true, path: resolved };
   });
 
   app.api('/api/app_conversation_files', async (data: { conversationId?: string }) => {
